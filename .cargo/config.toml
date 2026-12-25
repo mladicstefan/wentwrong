@@ -1,0 +1,3 @@
+[build]
+# Every lint warning is an error, also one lowered with #[warn].
+warnings = "deny"
