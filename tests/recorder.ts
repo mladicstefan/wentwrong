@@ -10,7 +10,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { tmpdir } from "node:os";
 
-const PROGRAM = path.resolve(import.meta.dirname, "../target/debug/msai-bug-recorder");
+const PROGRAM = path.resolve(import.meta.dirname, "../target/debug/wentwrong");
 const CHROMIUM = process.env["CHROMIUM"] ?? "chromium";
 
 const TRIES = 200;
@@ -116,7 +116,7 @@ export const startRecorder = async (
     env: { ...process.env, CHROMIUM: chrome, XDG_STATE_HOME: folder },
     stdio: ["ignore", "ignore", "inherit"],
   });
-  const state = path.join(folder, "msai-bug-recorder");
+  const state = path.join(folder, "wentwrong");
   const port = await until("Chromium", async () => {
     const files = await readdir(path.join(state, "chromium")).catch((): string[] => []);
     return files.includes("DevToolsActivePort")

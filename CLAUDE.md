@@ -1,4 +1,4 @@
-# MSAI bug recorder
+# wentwrong
 
 Read `ROADMAP.md` before starting, and `LINTS.md` before writing code. Build only the current step.
 
