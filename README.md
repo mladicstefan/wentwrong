@@ -41,6 +41,7 @@ A Chromium window opens. wentwrong records only this address, in every tab, fram
 | Key | Does |
 | :--- | :--- |
 | F9 | Marks the bug as event 1, 2, 3 and asks what went wrong |
+| Tab, then ↓ | Adds it to an earlier event of this recording, with its own screenshot, page and trace |
 | Ctrl Enter | Saves it |
 | Esc | Cancels |
 

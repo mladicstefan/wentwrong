@@ -16,16 +16,23 @@ pub(crate) fn answer(question: Question, folder: &Path) -> Result<String, ReadEr
     match question {
         Question::WholeLine(id) => Ok(plain_json(&reading::whole_line(folder, id)?)),
         Question::Before { mark, time } => {
-            let found = reading::before_mark(folder, mark, time)?;
-            let Before(time) = time;
-            Ok(format!(
-                "{} {}\nrecording: {}\nlast {} s, times count from F9:\n{}",
-                mark.folder(),
-                one_line(&heading(&found)),
-                folder.display(),
-                time / 1000.0,
-                story(&found)
-            ))
+            let mut found = reading::before_mark(folder, mark, time)?;
+            let event = found.adds_to.unwrap_or(mark);
+            if event != mark {
+                found = reading::before_mark(folder, event, time)?;
+            }
+            let Before(milliseconds) = time;
+            let told = |name: &str, found: &Found| {
+                let heading = one_line(&heading(found));
+                format!("{name} {heading}\nlast {} s, times count from F9:\n{}", milliseconds / 1000.0, story(found))
+            };
+            let mut text = told(&event.folder(), &found);
+            for mark in found.added {
+                text.push_str(&told(&mark.folder_in(event), &reading::before_mark(folder, mark, time)?));
+            }
+            text.extend(["recording: ", &folder.display().to_string(), "\n"]);
+            text.push_str("wentwrong line NUMBER shows the whole line behind a #NUMBER\n");
+            Ok(text)
         }
     }
 }
@@ -113,7 +120,6 @@ fn story(found: &Found) -> String {
         let counts: Vec<String> = left_out.iter().map(|(what, count)| format!("{count} {what}")).collect();
         text.extend(["not shown: ", &one_line(&counts.join(", ")), "\n"]);
     }
-    text.push_str("wentwrong line NUMBER shows the whole line behind a #NUMBER\n");
     text
 }
 
@@ -219,7 +225,11 @@ impl Story<'_> {
             Event::Address { address } => other(format!("page is now {}", self.address(address))),
             Event::Left => other("page left the app".to_owned()),
             Event::Mark { mark, .. } => other(format!("F9, {}", mark.folder())),
-            Event::Described { mark, text } => other(format!("{} described: {}", mark.folder(), quoted(&text.0, LONG))),
+            Event::Described { mark, text, adds_to } => {
+                let does =
+                    adds_to.map_or_else(|| "described".to_owned(), |event| format!("added to {}", event.folder()));
+                other(format!("{} {does}: {}", mark.folder(), quoted(&text.0, LONG)))
+            }
             Event::Evidence { mark, .. } => other(format!("{} saved", mark.folder())),
             Event::MarkDropped { mark, because } => other(format!("{} dropped: {because}", mark.folder())),
             Event::Problem { because } => other(format!("the recorder could not do something: {because}")),
@@ -376,7 +386,6 @@ mod tests {
             DESCRIBED,
         ];
         let expected = r#"event-1 "Wrong total" on http://a.example/orders
-recording: FOLDER
 last 10 s, times count from F9:
 -7.0s #5 POST /pay (Fetch) FAILED: no route after 40 ms
 -6.0s #7 request #2: 500, answer #7
@@ -389,7 +398,7 @@ not shown: 2 lines that this version can't read, 1 scripts, styles, fonts and im
 "#;
         // The end of the last line was lost in a crash.
         let said = told("all", &events, r#"{"id":99,"at":19"#);
-        assert_eq!(said.rsplit_once("wentwrong line").unwrap().0, expected);
+        assert_eq!(said.rsplit_once("recording: FOLDER\nwentwrong line").unwrap().0, expected);
     }
 
     #[test]

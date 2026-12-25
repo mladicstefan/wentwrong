@@ -1,5 +1,5 @@
 // The popup where the user says what went wrong. It lives in the page, but the app can't see into it.
-import type { MarkNumber, Place, WordsAre } from "./generated.ts";
+import type { MarkNumber, Place, SavedEvent, WordsAre } from "./generated.ts";
 import { focusOn, innermostFocus } from "./frames.ts";
 import { send } from "./messages.ts";
 
@@ -40,6 +40,12 @@ const STYLE = `
     box-sizing: border-box; display: block; width: 100%; min-height: 6.5rem; padding: 10px 12px;
     font: inherit; color: inherit; background: var(--raised);
     border: 1px solid var(--field-line); border-radius: 9px; resize: vertical;
+  }
+  .belongs { font-size: 14px; margin: 14px 0 4px; }
+  select {
+    box-sizing: border-box; width: 100%; min-height: 44px; padding: 4px 10px; text-overflow: ellipsis;
+    font: inherit; color: inherit; background: var(--raised);
+    border: 1px solid var(--field-line); border-radius: 9px;
   }
   .included { font-size: 13px; color: var(--quiet); margin-top: 10px; }
   [role="status"]:not(:empty) { margin-top: 12px; font-size: 14px; }
@@ -85,7 +91,12 @@ export type Popup = {
   notSaved: (because: string) => void;
 };
 
-export type Opened = { mark: MarkNumber; place: Place; words: WordsAre };
+export type Opened = {
+  mark: MarkNumber;
+  place: Place;
+  words: WordsAre;
+  events: readonly SavedEvent[];
+};
 
 const included = ({ place, words }: Opened): string => {
   if (place === "elsewhere") {
@@ -117,13 +128,25 @@ export const openPopup = (opened: Opened, closed: () => void): Popup => {
     textContent: "What went wrong?",
   });
   const hint = make("p", { id: "hint", className: "included", textContent: included(opened) });
+  // The newest event stands right below the new one, so one key reaches it.
+  const target = make("select", { id: "event" }, [
+    make("option", { textContent: `New event ${opened.mark}` }),
+    ...opened.events.map(({ mark, text: said }) =>
+      make("option", { textContent: `Add to event ${mark}: ${said}` }),
+    ),
+  ]);
+  const belongs = make("div", { hidden: opened.events.length === 0 }, [
+    make("label", { htmlFor: "event", className: "belongs", textContent: "Save as" }),
+    target,
+  ]);
+  const chosen = (): MarkNumber | null => opened.events[target.selectedIndex - 1]?.mark ?? null;
   const status = make("p", { role: "status" });
   // Only the form hears its buttons: the shield also stops their clicks. All of them submit the form.
   const leave = make("button", { type: "submit" });
   const save = make("button", { type: "submit", className: "main" });
   name(leave, "Cancel", "Esc");
   name(save, "Save", "Ctrl Enter");
-  const question = make("div", {}, [label, text, hint]);
+  const question = make("div", {}, [label, text, belongs, hint]);
   const form = make("form", { noValidate: true }, [
     question,
     status,
@@ -163,8 +186,9 @@ export const openPopup = (opened: Opened, closed: () => void): Popup => {
     } else if (state === "writing") {
       state = "saving";
       text.readOnly = true;
+      target.disabled = true;
       status.textContent = "Saving…";
-      send({ kind: "described", text: text.value });
+      send({ kind: "described", text: text.value, adds_to: chosen() });
     }
   });
   const focused = innermostFocus();
@@ -190,13 +214,15 @@ export const openPopup = (opened: Opened, closed: () => void): Popup => {
       save.hidden = true;
       name(leave, "Close", "Esc");
       dialog.className = "saved";
-      title.textContent = `Event ${opened.mark} saved`;
+      const to = chosen();
+      title.textContent = to === null ? `Event ${opened.mark} saved` : `Saved to event ${to}`;
       status.textContent = folder;
       leave.focus();
     },
     notSaved: (because) => {
       state = "writing";
       text.readOnly = false;
+      target.disabled = false;
       status.textContent = `Not saved: ${because}`;
       text.focus();
     },

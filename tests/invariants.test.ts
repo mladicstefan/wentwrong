@@ -269,6 +269,49 @@ void test(
   }),
 );
 
+void test(
+  "adds to a chosen event without touching what it has, and makes a new one otherwise",
+  record(MADE_UP, async (recorder) => {
+    const { page, screen, show } = recorder;
+    const filesOf = async (event: string): Promise<Record<string, string>> => {
+      const files = (await recorder.disk()).filter(({ name }) => name.includes(`/${event}/`));
+      return Object.fromEntries(
+        files.map(({ name, bytes }) => [
+          name.replace(/.*?event-/u, "event-"),
+          bytes.toString("hex"),
+        ]),
+      );
+    };
+    await mark(recorder, "First");
+    const first = await filesOf("event-1");
+    assert.equal(Object.keys(first).length, 4);
+    await page.keyboard.press("F9");
+    await untilShown(screen, "What went wrong?");
+    await page.keyboard.type("Second");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Control+Enter");
+    await untilShown(screen, "Saved to event 1");
+    await page.keyboard.press("Escape");
+    await mark(recorder, "Third");
+
+    const names = ["accessibility.json", "page.html", "screenshot.webp", "trace.json.gz"];
+    const all = await filesOf("event-1");
+    assert.deepEqual({ ...all, ...first }, all, "a file of the first mark has changed");
+    const added = Object.keys(all).filter((name) => !(name in first));
+    assert.deepEqual(
+      added.toSorted(),
+      names.map((name) => `event-1/added-2/${name}`),
+    );
+    assert.deepEqual(await filesOf("event-2"), {});
+    assert.equal(Object.keys(await filesOf("event-3")).length, 4);
+    assert.match(show(1), /^event-1 "First".*^event-1\/added-2 "Second"/msu);
+    assert.equal(show(2), show(1), "the added mark leads to its event");
+    assert.match(show(3), /^event-3 "Third"/u);
+    assert.doesNotMatch(show(3), /^event-\S* "(?:First|Second)"/mu);
+  }),
+);
+
 void test("keeps a saved description when the program is killed", async () => {
   const app = await startApp();
   const recorder = await startRecorder(app.url, MADE_UP);

@@ -52,6 +52,8 @@ export type Recorder = {
   disk: () => Promise<{ name: string; bytes: Buffer }[]>;
   /** What a screen reader gets. While the popup is open, that is the popup alone. */
   screen: () => Promise<string[]>;
+  /** What an AI is told about an event of the recording. */
+  show: (event: number) => string;
   devtools: CDPSession;
   process: ChildProcess;
   stop: () => Promise<void>;
@@ -80,6 +82,13 @@ export const readScreen = async (devtools: CDPSession): Promise<string[]> => {
     .map((node) => `${String(node.role?.value)}: ${String(node.name?.value)}`);
 };
 
+/** What an AI is told about an event. */
+const showIn = (state: string, event: string): string => {
+  const options = ["show", event, "--before", "9999s"];
+  const env = { ...process.env, XDG_STATE_HOME: path.dirname(state) };
+  return spawnSync(PROGRAM, options, { env, encoding: "utf8" }).stdout;
+};
+
 /** `show` must understand every line that the recorder writes. */
 const checkReader = async (state: string): Promise<void> => {
   const recordings = path.join(state, "recordings");
@@ -87,11 +96,9 @@ const checkReader = async (state: string): Promise<void> => {
   const saved = await readdir(path.join(recordings, recording));
   const mark = saved.find((name) => name.startsWith("event-"))?.slice("event-".length);
   if (mark !== undefined) {
-    const options = ["show", mark, "--before", "9999s"];
-    const env = { ...process.env, XDG_STATE_HOME: path.dirname(state) };
-    const { stdout } = spawnSync(PROGRAM, options, { env, encoding: "utf8" });
-    assert.match(stdout, /^event-/u);
-    assert.doesNotMatch(stdout, /can't read/u);
+    const told = showIn(state, mark);
+    assert.match(told, /^event-/u);
+    assert.doesNotMatch(told, /can't read/u);
   }
 };
 
@@ -149,6 +156,7 @@ export const startRecorder = async (
     process: program,
     lines,
     disk: () => readTree(state),
+    show: (event) => showIn(state, String(event)),
     screen: () => readScreen(devtools),
     stop: async () => {
       if (program.exitCode === null) {

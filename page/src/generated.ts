@@ -18,9 +18,19 @@ nameAttribute: AttributeName, };
 
 export type MarkNumber = number;
 
+export type SavedEvent = { mark: MarkNumber, 
+/**
+ * Its beginning is enough to recognise it.
+ */
+text: string, };
+
 export type Place = "recorded" | "elsewhere";
 
-export type ToPage = { "kind": "open-popup", mark: MarkNumber, place: Place, words: WordsAre, } | { "kind": "saved", folder: string, } | { "kind": "not-saved", because: string, } | { "kind": "popup-closed", };
+export type ToPage = { "kind": "open-popup", mark: MarkNumber, place: Place, words: WordsAre, 
+/**
+ * What the user can add to instead. The newest is first.
+ */
+events: Array<SavedEvent>, } | { "kind": "saved", folder: string, } | { "kind": "not-saved", because: string, } | { "kind": "popup-closed", };
 
 export type Millis = number;
 
@@ -65,4 +75,8 @@ export type Input = { "input": "pointer-move", x: number, y: number, } | { "inpu
 
 export type TimedInput = { at: Millis, input: Input, };
 
-export type FromPage = { "kind": "inputs", inputs: Array<TimedInput>, } | { "kind": "mark-asked", at: Millis, secrets: Secrets, } | { "kind": "described", text: Description, } | { "kind": "cancelled", } | { "kind": "secret-typed", field: FieldNumber, by: TypedBy, text: TypedText, } | { "kind": "secret-unseen", } | { "kind": "closed", };
+export type FromPage = { "kind": "inputs", inputs: Array<TimedInput>, } | { "kind": "mark-asked", at: Millis, secrets: Secrets, } | { "kind": "described", text: Description, 
+/**
+ * An earlier event of this recording. `None` makes a new one.
+ */
+adds_to: MarkNumber | null, } | { "kind": "cancelled", } | { "kind": "secret-typed", field: FieldNumber, by: TypedBy, text: TypedText, } | { "kind": "secret-unseen", } | { "kind": "closed", };
