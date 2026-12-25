@@ -1,0 +1,271 @@
+//! The messages between the page script and this program. This is their only definition:
+//! `page/src/generated.ts` is written from it, and a test fails when the two differ.
+
+use crate::address::Origin;
+use serde::{Deserialize, Serialize};
+
+/// What the page script needs to know before it starts.
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PageSettings {
+    /// The page script records nothing anywhere else.
+    pub(crate) origin: Origin,
+    pub(crate) words: WordsAre,
+    /// The attribute with the app's own name for a control, such as `data-feature`.
+    pub(crate) name_attribute: Option<AttributeName>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum WordsAre {
+    Recorded,
+    LeftOut,
+}
+
+/// An attribute name that is safe inside a CSS selector.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(try_from = "String")]
+pub(crate) struct AttributeName(String);
+
+impl TryFrom<String> for AttributeName {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, String> {
+        let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+        if name.starts_with(|c: char| c.is_ascii_lowercase()) && name.chars().all(allowed) {
+            return Ok(Self(name));
+        }
+        Err(format!("{name:?} has something other than small letters, digits and dashes"))
+    }
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub(crate) enum ToPage {
+    OpenPopup { mark: MarkNumber, place: Place, words: WordsAre },
+    Saved { mark: MarkNumber, folder: String },
+    NotSaved { because: String },
+}
+
+/// Whether the open page belongs to the recording.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Place {
+    Recorded,
+    Elsewhere,
+}
+
+/// The first press of F9 in a recording is 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(transparent)]
+pub(crate) struct MarkNumber(pub(crate) u32);
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub(crate) enum FromPage {
+    Inputs { inputs: Vec<TimedInput> },
+    MarkAsked { at: Millis, secrets: Secrets },
+    Described { text: Description },
+    Cancelled {},
+}
+
+impl FromPage {
+    pub(crate) fn parse(text: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(text)
+    }
+}
+
+/// Whether a password or card number can be read on the screen at this moment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Secrets {
+    Hidden,
+    Readable,
+}
+
+/// What the user wrote in the popup. Never empty.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(try_from = "String")]
+pub(crate) struct Description(String);
+
+impl TryFrom<String> for Description {
+    type Error = &'static str;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        match text.trim() {
+            "" => Err("the description is empty"),
+            trimmed => Ok(Self(trimmed.to_owned())),
+        }
+    }
+}
+
+/// Milliseconds since 1970.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(transparent)]
+pub(crate) struct Millis(pub(crate) f64);
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TimedInput {
+    pub(crate) at: Millis,
+    pub(crate) input: Input,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(tag = "input", rename_all = "kebab-case", deny_unknown_fields)]
+pub(crate) enum Input {
+    PointerMove { x: i32, y: i32 },
+    PointerDown { x: i32, y: i32, button: i8, pointer: Pointer, element: Element },
+    PointerUp { x: i32, y: i32, button: i8, pointer: Pointer, element: Element },
+    PointerCancel { pointer: Pointer },
+    Wheel { x: i32, y: i32, right: i32, down: i32, held: Held },
+    Scroll { left: i32, top: i32, element: Element },
+    KeyDown { key: Key, held: Held, element: Element },
+    KeyUp { key: Key, element: Element },
+    Paste { text: Words, element: Element },
+    Size { width: i32, height: i32, scale: f64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Pointer {
+    Mouse,
+    Pen,
+    Touch,
+}
+
+/// Keys held down at the same time.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(transparent)]
+pub(crate) struct Held(Vec<HeldKey>);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum HeldKey {
+    Alt,
+    Control,
+    Meta,
+    Shift,
+}
+
+/// `Secret {}` and not `Secret`: serde lets extra fields through in a variant without braces.
+///
+/// A pressed key. Only `Text` can hold a character, so a key in a password field has no place for one.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(tag = "is", rename_all = "kebab-case", deny_unknown_fields)]
+pub(crate) enum Key {
+    /// A key that writes nothing, such as Enter.
+    Named {
+        name: String,
+        code: String,
+    },
+    Text {
+        text: String,
+        code: String,
+    },
+    /// A character, left out because the data may be real.
+    Character {},
+    /// Something typed in a field for a password, one-time code or card. Sent once per visit to the field,
+    /// so not even the length is known.
+    Secret {},
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(tag = "is", rename_all = "kebab-case", deny_unknown_fields)]
+pub(crate) enum Words {
+    Recorded { text: String },
+    LeftOut {},
+}
+
+/// A control, named in every way a replay or a reader could look for it.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Element {
+    /// The app's own name for it.
+    id: Option<String>,
+    role: String,
+    name: Words,
+    /// Its place in the page, as a CSS selector.
+    path: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ts_rs::{Config, TS};
+
+    #[test]
+    fn the_page_script_has_the_same_types() {
+        let config = Config::default();
+        let types = [
+            Origin::decl(&config),
+            AttributeName::decl(&config),
+            WordsAre::decl(&config),
+            PageSettings::decl(&config),
+            MarkNumber::decl(&config),
+            Place::decl(&config),
+            ToPage::decl(&config),
+            Millis::decl(&config),
+            Secrets::decl(&config),
+            Description::decl(&config),
+            Words::decl(&config),
+            Element::decl(&config),
+            HeldKey::decl(&config),
+            Held::decl(&config),
+            Pointer::decl(&config),
+            Key::decl(&config),
+            Input::decl(&config),
+            TimedInput::decl(&config),
+            FromPage::decl(&config),
+        ];
+        let text = types.iter().fold(
+            "// Written from src/page_messages.rs by `cargo test`. Change the types there.\n".to_owned(),
+            |text, one| format!("{text}\nexport {one}\n"),
+        );
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/page/src/generated.ts");
+        let before = std::fs::read_to_string(path).unwrap_or_else(|error| error.to_string());
+        std::fs::write(path, &text).unwrap();
+        assert!(before == text, "page/src/generated.ts was out of date and is now written anew");
+    }
+
+    #[test]
+    fn a_message_with_a_wrong_or_extra_value_is_refused() {
+        let element = r#"{"id":null,"role":"button","name":{"is":"left-out"},"path":"body"}"#;
+        let key = |key: &str| {
+            format!(
+                r#"{{"kind":"inputs","inputs":[{{"at":1,"input":{{"input":"key-up","key":{key},"element":{element}}}}}]}}"#
+            )
+        };
+        let _ = FromPage::parse(&key(r#"{"is":"secret"}"#)).unwrap();
+        for wrong in [
+            key(r#"{"is":"secret","text":"a"}"#),
+            key(r#"{"is":"character","code":"KeyA"}"#),
+            key(r#"{"is":"text","text":"a"}"#),
+            r#"{"kind":"described","text":" \n "}"#.to_owned(),
+            r#"{"kind":"cancelled","more":1}"#.to_owned(),
+            r#"{"kind":"unknown"}"#.to_owned(),
+            r#"{"kind":"inputs","inputs":[{"at":1,"input":{"input":"pointer-move","x":1.5,"y":1}}]}"#.to_owned(),
+            String::new(),
+        ] {
+            let _ = FromPage::parse(&wrong).expect_err(&wrong);
+        }
+    }
+}

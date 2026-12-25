@@ -2,3 +2,5 @@
 *.md
 package-lock.json
 target
+page/recorder.js
+page/src/generated.ts

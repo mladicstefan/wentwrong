@@ -17,9 +17,18 @@ set -x
 npm ci --ignore-scripts
 npm audit
 npx prettier --check .
+npx tsc --noEmit
+npx tsc --noEmit -p tests
+npx oxlint page/src tests
+# The page script inside the program is the one that these sources make.
+npm run --silent page
+git diff --exit-code page/recorder.js
 cargo fmt --check
 cargo clippy --locked --all-targets
 python3 scripts/rules.py
-cargo nextest run --locked --no-tests=pass
+cargo nextest run --locked
+cargo build --locked
+# Needs Chromium. CHROMIUM names it, if it isn't `chromium`.
+node --test --test-timeout=60000 "tests/*.test.ts"
 cargo shear --deny-warnings
 cargo deny --locked check
