@@ -242,7 +242,16 @@ impl Session<'_> {
 
     /// The app gets its keys back in the frame where F9 was pressed.
     pub(crate) fn on_popup_closed(&mut self) -> Result<(), SessionError> {
-        self.marks.asked_in.take().map_or(Ok(()), |asked_in| self.tell_closed(&asked_in))
+        let Some(asked_in) = self.marks.asked_in.take() else { return Ok(()) };
+        let tab = self.targets.get(&asked_in.session).and_then(|target| target.source.tab);
+        let told = self.browser.tell(&asked_in, &ToPage::PopupClosed {})?;
+        self.wait_for(told, Some(asked_in.session), Waiting::FrameLowered(tab));
+        Ok(())
+    }
+
+    /// Then nobody else gives the keys back to the pages around it.
+    pub(crate) fn on_asking_frame_gone(&mut self, tab: Option<TabNumber>) -> Result<(), SessionError> {
+        self.targets.top_of(tab).map_or(Ok(()), |(top, _)| self.tell_closed(&top))
     }
 
     pub(crate) fn on_popup_failed(&mut self, because: &str) -> Result<(), SessionError> {
@@ -253,7 +262,10 @@ impl Session<'_> {
     pub(crate) fn on_described(&mut self, text: Description, script: &PageScript) -> Result<(), SessionError> {
         let is_from_popup = |mark: &&mut Mark| mark.popup == Popup::Open && mark.top == *script;
         let Some(mark) = self.marks.open.as_mut().filter(is_from_popup) else {
-            return self.problem("a description came without a mark".to_owned());
+            let because = "this event is gone. Copy your text, then press Esc and F9 again".to_owned();
+            let told = self.browser.tell(script, &ToPage::NotSaved { because })?;
+            self.wait_for(told, Some(script.session.clone()), Waiting::Nothing);
+            return Ok(());
         };
         mark.popup = Popup::Sent;
         let (number, source, top) = (mark.number, mark.source, mark.top.clone());

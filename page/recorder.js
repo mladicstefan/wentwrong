@@ -22,6 +22,7 @@ var recorder = (() => {
   var main_exports = {};
   __export(main_exports, {
     lower: () => lower,
+    lowerInside: () => lowerInside,
     raise: () => raise,
     readPage: () => readPage,
     receive: () => receive,
@@ -216,11 +217,14 @@ var recorder = (() => {
     let state = "writing";
     const close = () => {
       dialog.close();
-      if (focused2 !== null && isFrame(focused2)) {
-        focusOn(focused2);
+      host.remove();
+      selection?.removeAllRanges();
+      focusOn(focused2);
+      if (range !== void 0 && !(focused2 !== null && "value" in focused2)) {
+        const { startContainer, startOffset, endContainer, endOffset } = range;
+        selection?.setBaseAndExtent(startContainer, startOffset, endContainer, endOffset);
       }
       send({ kind: state === "writing" ? "cancelled" : "closed" });
-      host.remove();
       closed();
     };
     form.addEventListener("submit", (event) => {
@@ -238,6 +242,8 @@ var recorder = (() => {
       }
     });
     const focused2 = innermostFocus();
+    const selection = getSelection();
+    const range = selection !== null && selection.rangeCount > 0 ? selection.getRangeAt(0).cloneRange() : void 0;
     root.append(dialog);
     document.documentElement.append(host);
     dialog.showModal();
@@ -268,30 +274,52 @@ var recorder = (() => {
 
   // page/src/secrets.ts
   var SECRET_AUTOCOMPLETE = /(?:^|\s)(?:cc-\S+|current-password|new-password|one-time-code)(?:\s|$)/iu;
-  var SECRET_NAME = /passw|pwd|card.?num|cvc|cvv|one.?time.?code|(?:^|[^a-z])otp/iu;
+  var SECRET_NAME = /passw|passphrase|passcode|pwd|secret|token|api.?key|private.?key|card.?n(?:um|o)|cc.?n(?:um|o)|cvc|cvv|security.?code|mfa|2fa|one.?time.?code|(?:^|[^a-z])(?:otp|pin(?:$|[^a-z]))|otp(?:$|[^a-z])/iu;
+  var NOT_TYPED = /* @__PURE__ */ new Set([
+    "button",
+    "checkbox",
+    "color",
+    "file",
+    "image",
+    "radio",
+    "range",
+    "reset",
+    "submit"
+  ]);
   var wasPassword = /* @__PURE__ */ new WeakSet();
   var isPassword = (element) => element.localName === "input" && element.getAttribute("type")?.toLowerCase() === "password";
   var nameOf = (element) => `${element.getAttribute("name") ?? ""} ${element.getAttribute("id") ?? ""}`;
+  var isTypedIn = (element) => element.localName === "textarea" || element.localName === "input" && !NOT_TYPED.has(element.getAttribute("type")?.toLowerCase() ?? "");
   var isSecret = (element) => {
     if (isPassword(element)) {
       wasPassword.add(element);
     }
-    return wasPassword.has(element) || SECRET_AUTOCOMPLETE.test(element.getAttribute("autocomplete") ?? "") || element.localName === "input" && SECRET_NAME.test(nameOf(element));
+    return wasPassword.has(element) || SECRET_AUTOCOMPLETE.test(element.getAttribute("autocomplete") ?? "") || isTypedIn(element) && SECRET_NAME.test(nameOf(element));
   };
   var valueOf = (element) => "value" in element && typeof element.value === "string" ? element.value : void 0;
   var numbers = /* @__PURE__ */ new WeakMap();
   var lastNumber = 0;
-  var tell = (field, text) => {
-    send({ kind: "secret-typed", field, text });
+  var tell = (field, by, text) => {
+    send({ kind: "secret-typed", field, by, text });
   };
-  var tellValue = (field, text) => {
-    let number = numbers.get(field);
-    if (number === void 0) {
-      lastNumber += 1;
-      number = lastNumber;
-      numbers.set(field, number);
+  var numberOf = (field) => {
+    const known = numbers.get(field);
+    if (known !== void 0) {
+      return known;
     }
-    tell(number, text);
+    lastNumber += 1;
+    numbers.set(field, lastNumber);
+    return lastNumber;
+  };
+  var keys = "";
+  var noteKey = (field, { key, ctrlKey, altKey, metaKey }) => {
+    const isText = /^.$/su.test(key) && !metaKey && (!ctrlKey || altKey);
+    if (key === "Backspace") {
+      keys = keys.replace(/.$/su, "");
+    } else if (isText) {
+      keys += key;
+      tell(numberOf(field), "keys", keys);
+    }
   };
   var hiding = /* @__PURE__ */ new Set();
   var unseen = { field: 0, text: "" };
@@ -300,6 +328,7 @@ var recorder = (() => {
     lastNumber += 1;
     unseen = { field: lastNumber, text: "" };
     isMovedInside = false;
+    keys = "";
   };
   var noteUnseen = (component, { inputType, data }) => {
     hiding.add(component);
@@ -311,18 +340,22 @@ var recorder = (() => {
       return;
     }
     unseen = { field, text: isAdded ? text + data : text.replace(/.$/su, "") };
-    tell(field, unseen.text);
+    tell(field, "value", unseen.text);
   };
   var targetOf = (event) => {
     const [inner] = event.composedPath();
     if (inner instanceof Element) {
       return inner;
     }
-    return (event instanceof UIEvent ? innermostFocus() : null) ?? document.documentElement;
+    return (event instanceof UIEvent || event instanceof ClipboardEvent ? innermostFocus() : null) ?? document.documentElement;
   };
   var MOVES = /^(?:Arrow|Home$|End$|Page)/u;
   var onKeyDown = (event) => {
-    if (event.key === "Tab") {
+    const field = targetOf(event);
+    if (event.isTrusted && (isSecret(field) || mayHideField(field))) {
+      noteKey(field, event);
+    }
+    if (event.key === "Tab" || event.key === "Enter") {
       startUnseen();
     } else if (MOVES.test(event.key) || event.ctrlKey && !event.altKey || event.metaKey) {
       isMovedInside = true;
@@ -361,12 +394,23 @@ var recorder = (() => {
     }
     addEventListener("keydown", onKeyDown, options);
     addEventListener(
+      "paste",
+      (event) => {
+        const field = targetOf(event);
+        if (event.isTrusted && isSecret(field)) {
+          keys = event.clipboardData?.getData("text/plain") ?? "";
+          tell(numberOf(field), "keys", keys);
+        }
+      },
+      options
+    );
+    addEventListener(
       "input",
       (event) => {
         const field = targetOf(event);
         const text = valueOf(field);
         if (text !== void 0 && isSecret(field)) {
-          tellValue(field, text);
+          tell(numberOf(field), "value", text);
         } else if (text === void 0 && event.isTrusted && event instanceof InputEvent && !(field instanceof HTMLElement && field.isContentEditable)) {
           noteUnseen(field, event);
         }
@@ -382,6 +426,7 @@ var recorder = (() => {
     );
     return elements.concat(inside);
   };
+  var framesInside = () => everyElement(document).filter((element) => isFrame(element));
   var isReadable = (element) => isSecret(element) && !isPassword(element) && Boolean(valueOf(element));
   var isVisible = (element) => {
     const { width, height } = element.getBoundingClientRect();
@@ -806,7 +851,7 @@ var recorder = (() => {
         for (const { recorder } of pagesAround()) {
           recorder?.lower();
         }
-        lower();
+        lowerInside();
         break;
       }
       case "saved": {
@@ -817,6 +862,12 @@ var recorder = (() => {
         popup?.notSaved(message.because);
         break;
       }
+    }
+  };
+  var lowerInside = () => {
+    lower();
+    for (const frame of framesInside()) {
+      scriptIn(frame)?.lowerInside();
     }
   };
   var settings = readSettings(recorderSettings);

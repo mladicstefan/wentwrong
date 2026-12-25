@@ -6,7 +6,9 @@ use crate::chromium::{
     ExceptionDetails, FrameNavigated, GetAccessibilityTree, GetResponseBody, GetVersion, Inside, Navigate, ReadPage,
     ReadStream, RemoteObject, SessionId, StartTracing,
 };
-use crate::log::{Argument, Body, Dropped, EventId, LeftOut, PartName, Recorded, Recording, Source, Stack, now};
+use crate::log::{
+    Argument, Body, Dropped, EventId, LeftOut, PartName, Recorded, Recording, Source, Stack, TabNumber, now,
+};
 use crate::marks::Marks;
 use crate::page::Browser;
 use crate::page_messages::{FromPage, MarkNumber, Millis, Place, TimedInput, Words};
@@ -47,6 +49,8 @@ pub(crate) enum Waiting {
     Popup,
     /// Something that may come too late, such as a word to a tab that has just closed.
     Nothing,
+    /// A word to the frame where F9 was pressed. The app can have removed it.
+    FrameLowered(Option<TabNumber>),
     Body(EventId, Source),
     Part(MarkNumber, PartName),
     TraceStart,
@@ -190,6 +194,7 @@ impl<'a> Session<'a> {
                 Err(error) => self.on_popup_failed(&error.to_string()),
             },
             Waiting::Nothing => Ok(()),
+            Waiting::FrameLowered(tab) => answer.done().or_else(|_| self.on_asking_frame_gone(tab)),
             Waiting::Body(request, source) => {
                 let body = match answer.to::<GetResponseBody<'_>>() {
                     Ok(body) if body.body.len() > LONGEST_BODY => Body::LeftOut { because: LeftOut::TooLong },
@@ -232,6 +237,7 @@ impl<'a> Session<'a> {
             | Waiting::Open
             | Waiting::Popup
             | Waiting::Nothing
+            | Waiting::FrameLowered(_)
             | Waiting::TraceStart
             | Waiting::TraceEnd
             | Waiting::TraceChunk
@@ -370,7 +376,7 @@ impl<'a> Session<'a> {
             }
             FromPage::Closed {} if self.marks.is_popup_in(&script) => self.on_popup_closed()?,
             FromPage::Inputs { .. } | FromPage::Cancelled {} | FromPage::Closed {} => {}
-            FromPage::SecretTyped { field, text } => self.privacy.on_typed(script, field, text),
+            FromPage::SecretTyped { field, by, text } => self.privacy.on_typed((script, field, by), text),
             FromPage::SecretUnseen {} => self.privacy.on_unseen(),
         }
         Ok(())

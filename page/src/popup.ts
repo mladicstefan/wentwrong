@@ -1,6 +1,6 @@
 // The popup where the user says what went wrong. It lives in the page, but the app can't see into it.
 import type { MarkNumber, Place, WordsAre } from "./generated.ts";
-import { focusOn, innermostFocus, isFrame } from "./frames.ts";
+import { focusOn, innermostFocus } from "./frames.ts";
 import { send } from "./messages.ts";
 
 const STYLE = `
@@ -137,12 +137,16 @@ export const openPopup = (opened: Opened, closed: () => void): Popup => {
   // Not in the `close` event: it comes later, and F9 or a key for the app could come before it.
   const close = (): void => {
     dialog.close();
-    // Chromium gives the focus back to an element of this page, but not to a frame.
-    if (focused !== null && isFrame(focused)) {
-      focusOn(focused);
+    host.remove();
+    // Chromium gives the focus back, but not to a frame, and in a field no key would write until the next click.
+    selection?.removeAllRanges();
+    focusOn(focused);
+    // A field keeps its own.
+    if (range !== undefined && !(focused !== null && "value" in focused)) {
+      const { startContainer, startOffset, endContainer, endOffset } = range;
+      selection?.setBaseAndExtent(startContainer, startOffset, endContainer, endOffset);
     }
     send({ kind: state === "writing" ? "cancelled" : "closed" });
-    host.remove();
     closed();
   };
   form.addEventListener("submit", (event) => {
@@ -160,6 +164,12 @@ export const openPopup = (opened: Opened, closed: () => void): Popup => {
     }
   });
   const focused = innermostFocus();
+  const selection = getSelection();
+  // It moves along if the app changes the text meanwhile.
+  const range =
+    selection !== null && selection.rangeCount > 0
+      ? selection.getRangeAt(0).cloneRange()
+      : undefined;
   root.append(dialog);
   document.documentElement.append(host);
   dialog.showModal();

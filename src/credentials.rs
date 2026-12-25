@@ -106,9 +106,12 @@ enum Name {
 fn kind_of(name: &str) -> Name {
     let plain: String = name.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase();
     let last = name.rsplit(|c: char| !c.is_ascii_alphanumeric()).find(|word| !word.is_empty()).unwrap_or_default();
+    // `Pass` in `newPass`
+    let in_camel_case = last.rfind(|c: char| c.is_ascii_uppercase()).and_then(|at| last.get(at..)).unwrap_or(last);
+    let is_short = |word: &str| SHORT_CREDENTIALS.contains(&word.to_ascii_lowercase().as_str());
     if plain == "auth" || plain.ends_with("otp") || CREDENTIALS.iter().any(|word| plain.contains(word)) {
         Name::Credential
-    } else if SHORT_CREDENTIALS.contains(&last.to_ascii_lowercase().as_str()) {
+    } else if is_short(last) || is_short(in_camel_case) {
         Name::MaybeCredential
     } else {
         Name::Other
@@ -164,9 +167,13 @@ fn clean(text: &str, deeper: u8) -> Option<Cow<'_, str>> {
     let deeper = deeper.checked_sub(1)?;
     match Json::parse(text) {
         Json::Object(fields) => {
+            // `{"name":"token","value":1}`
+            let is_pair =
+                fields.iter().any(|(name, value)| matches!(name.as_str(), "name" | "key") && is_login_name(value));
             let clean_one = |(name, value): &(String, &str)| {
                 let is_text_or_number = value.starts_with(|c: char| c == '"' || c == '-' || c.is_ascii_digit());
                 match kind_of(name) {
+                    Name::Other if is_pair && name == "value" => Some(quoted(LEFT_OUT)),
                     Name::Credential => Some(quoted(LEFT_OUT)),
                     Name::MaybeCredential if is_text_or_number => Some(quoted(LEFT_OUT)),
                     Name::MaybeCredential | Name::Other => clean_value(value, deeper),
@@ -183,7 +190,12 @@ fn clean(text: &str, deeper: u8) -> Option<Cow<'_, str>> {
             Some(Cow::Owned(format!("{{{}}}", fields.join(","))))
         }
         Json::List(items) => {
-            let cleaned: Vec<Option<String>> = items.iter().map(|item| clean_value(item, deeper)).collect();
+            // `["authorization", "Bearer 1"]`
+            let is_pair = items.len() == 2 && items.first().is_some_and(|name| is_login_name(name));
+            let clean_one = |(at, item): (usize, &&str)| {
+                if is_pair && at == 1 { Some(quoted(LEFT_OUT)) } else { clean_value(item, deeper) }
+            };
+            let cleaned: Vec<Option<String>> = items.iter().enumerate().map(clean_one).collect();
             if cleaned.iter().all(Option::is_none) {
                 return Some(Cow::Borrowed(text));
             }
@@ -199,6 +211,14 @@ fn clean(text: &str, deeper: u8) -> Option<Cow<'_, str>> {
             }
             (!names_a_login(text)).then_some(Cow::Borrowed(text))
         }
+    }
+}
+
+/// Whether this JSON value is the name of a login, and nothing longer.
+fn is_login_name(value: &str) -> bool {
+    match Json::parse(value) {
+        Json::Text(name) => !name.contains(char::is_whitespace) && kind_of(&name) == Name::Credential,
+        Json::Object(_) | Json::List(_) | Json::Other => false,
     }
 }
 
@@ -271,6 +291,8 @@ mod tests {
             r#" [ {"otp":123456,"n":"KEPT"} ] "#.replace("123456", "\"GONE\"").as_str(),
             "user=KEPT&user%5Bpassword%5D=GONE&csrf-token=GONE",
             r#"{"pin":"GONE","user":{"pass":"GONE"},"n":"KEPT"}"#,
+            r#"{"newPass":"GONE","a":[{"name":"csrf_token","value":"GONE"},{"name":"n","value":"KEPT"}]}"#,
+            r#"[["authorization","Bearer GONE"],["n","KEPT"]]"#,
             r#"{"query":"mutation { login(password: \"GONE\") }","n":"KEPT"}"#,
             r#"{"body":"user=me&password=GONE","n":"KEPT"}"#,
             "n=KEPT&data=%7B%22password%22%3A%22GONE%22%7D",

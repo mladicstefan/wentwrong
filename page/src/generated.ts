@@ -30,6 +30,8 @@ export type Description = string;
 
 export type FieldNumber = number;
 
+export type TypedBy = "value" | "keys";
+
 export type TypedText = string;
 
 export type Words = { "is": "recorded", text: string, } | { "is": "left-out", };
@@ -63,4 +65,4 @@ export type Input = { "input": "pointer-move", x: number, y: number, } | { "inpu
 
 export type TimedInput = { at: Millis, input: Input, };
 
-export type FromPage = { "kind": "inputs", inputs: Array<TimedInput>, } | { "kind": "mark-asked", at: Millis, secrets: Secrets, } | { "kind": "described", text: Description, } | { "kind": "cancelled", } | { "kind": "secret-typed", field: FieldNumber, text: TypedText, } | { "kind": "secret-unseen", } | { "kind": "closed", };
+export type FromPage = { "kind": "inputs", inputs: Array<TimedInput>, } | { "kind": "mark-asked", at: Millis, secrets: Secrets, } | { "kind": "described", text: Description, } | { "kind": "cancelled", } | { "kind": "secret-typed", field: FieldNumber, by: TypedBy, text: TypedText, } | { "kind": "secret-unseen", } | { "kind": "closed", };

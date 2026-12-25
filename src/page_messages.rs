@@ -95,6 +95,7 @@ pub(crate) enum FromPage {
     /// Something was typed in a secret field of any page. It is only kept in memory.
     SecretTyped {
         field: FieldNumber,
+        by: TypedBy,
         text: TypedText,
     },
     /// The same in a field that no script can read.
@@ -114,6 +115,15 @@ impl FromPage {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(transparent)]
 pub(crate) struct FieldNumber(pub(crate) u32);
+
+/// An app can handle the keys itself and show dots or nothing, so the value alone isn't enough.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum TypedBy {
+    Value,
+    Keys,
+}
 
 /// Something typed in a secret field. It can't be written anywhere: not as JSON, and a debug text doesn't show it.
 #[derive(PartialEq, Eq, Deserialize)]
@@ -289,6 +299,7 @@ mod tests {
             Secrets::decl(&config),
             Description::decl(&config),
             FieldNumber::decl(&config),
+            TypedBy::decl(&config),
             TypedText::decl(&config),
             Words::decl(&config),
             Bounds::decl(&config),

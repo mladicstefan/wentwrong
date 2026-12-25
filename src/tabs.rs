@@ -93,9 +93,15 @@ impl Session<'_> {
 
     pub(crate) fn on_crashed(&mut self, session: &SessionId) -> Result<(), SessionError> {
         let Some(target) = self.targets.get(session) else { return Ok(()) };
-        if matches!(target.kind, Kind::Worker) {
+        match target.kind {
+            Kind::Tab { .. } => {}
             // Chromium says this of a worker that simply ends.
-            return Ok(());
+            Kind::Worker => return Ok(()),
+            // The page around it lives on.
+            Kind::Frame => {
+                target.clear_contexts();
+                return self.end_everything_in(session, "its frame crashed first");
+            }
         }
         let source = target.source;
         target.clear_contexts();

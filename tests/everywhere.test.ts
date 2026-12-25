@@ -86,6 +86,113 @@ void test(
   }),
 );
 
+void test(
+  "never saves a login from fields that handle keys themselves, or that share one code",
+  record(MADE_UP, async (recorder) => {
+    const { page, lines } = recorder;
+    await page.evaluate(`{
+      globalThis.kept = { own: "", dots: "" };
+      const add = (id, more = {}) => {
+        const field = Object.assign(document.createElement("input"), { id, ...more });
+        document.body.prepend(field);
+        return field;
+      };
+      add("own", { type: "password" }).onkeydown = (event) => {
+        event.preventDefault();
+        if (event.key.length === 1) kept.own += event.key;
+      };
+      add("dots", { name: "passphrase" }).oninput = (event) => {
+        kept.dots += event.data;
+        event.target.value = "*".repeat(kept.dots.length);
+      };
+      for (const id of ["card-1", "card-2", "card-3", "card-4"]) add(id, { autocomplete: "cc-number" });
+      for (const id of ["userOtp", "pin", "cardNo", "mfaCode"]) add(id);
+    }`);
+    const type = (id: string, text: string): Promise<void> =>
+      page.locator(`#${id}`).pressSequentially(text);
+    await type("own", "Own-secret");
+    await type("dots", "Dots-secret");
+    const parts = ["5311", "2723", "8456", "9012"];
+    await inOrder([...parts.entries()], ([index, part]) => type(`card-${index + 1}`, part));
+    await inOrder(["userOtp", "pin", "cardNo", "mfaCode"], (id) => type(id, `${id}-secret`));
+    await page.evaluate(`{
+      const post = (body) => fetch("/data", { method: "POST", body });
+      post(kept.own);
+      post(kept.dots);
+      post(${JSON.stringify(parts.join(""))});
+      post("SENT-TEXT");
+    }`);
+    const all = await until("all that was sent", async () => {
+      const now = await lines();
+      return now.filter((line) => line.includes('"request-body"')).length === 4 ? now : undefined;
+    });
+    assert.equal(typedText(all), "");
+    assert.equal(all.filter((line) => line.includes("holds-secret")).length, 3);
+    const names = ["userOtp", "pin", "cardNo", "mfaCode"].map((id) => `${id}-secret`);
+    const secrets = ["Own-secret", "Dots-secret", parts.join(""), ...names];
+    assert.deepEqual(await findOnDisk(recorder, secrets), []);
+  }),
+);
+
+void test(
+  "lets the user type on where the popup was opened, and frees the pages around a removed frame",
+  record(MADE_UP, async ({ page, screen }) => {
+    const openAndLeave = async (meanwhile?: () => Promise<unknown>): Promise<void> => {
+      await page.keyboard.press("F9");
+      await untilShown(screen, "What went wrong?");
+      await meanwhile?.();
+      await page.keyboard.press("Escape");
+      await untilShown(screen, "Orders");
+      await sleep(300);
+    };
+    await page.evaluate(`{
+      const text = document.createElement("div");
+      document.body.prepend(text, Object.assign(document.createElement("input"), { id: "line" }));
+      text.id = "rich";
+      text.contentEditable = "true";
+    }`);
+    await inOrder(["note", "line", "rich"], async (id) => {
+      const field = page.locator(`#${id}`);
+      await field.click();
+      await page.keyboard.type("helo");
+      await page.keyboard.press("ArrowLeft");
+      await openAndLeave();
+      await page.keyboard.type("l");
+      const text = `document.getElementById("${id}")`;
+      assert.equal(await page.evaluate(`${text}.value ?? ${text}.textContent`), "hello", id);
+    });
+
+    await addFrame(page, "/outer");
+    const [, outer] = page.frames();
+    assert.ok(outer);
+    await addFrame(outer, "/inner");
+    await outer.frameLocator("iframe").locator("#note").click();
+    await openAndLeave(() => outer.evaluate("document.querySelector('iframe').remove()"));
+    await outer.locator("#note").click();
+    await page.keyboard.type("free");
+    assert.equal(await outer.locator("#note").inputValue(), "free");
+  }),
+);
+
+void test(
+  "keeps the report when a frame with another address crashes",
+  record(MADE_UP, async ({ page, lines, screen }, { url }) => {
+    await addFrame(page, `${url.replace("127.0.0.1", "localhost")}/ELSEWHERE`);
+    const [, frame] = page.frames();
+    assert.ok(frame);
+    await page.keyboard.press("F9");
+    await untilShown(screen, "What went wrong?");
+    await page.keyboard.type("Survives");
+    const devtools = await page.context().newCDPSession(frame);
+    void devtools.send("Page.crash").catch(String);
+    await sleep(500);
+    await page.keyboard.press("Control+Enter");
+    await untilShown(screen, "saved");
+    const kinds = kindsOf(await lines());
+    assert.ok(kinds.includes("evidence") && !kinds.includes("crashed"));
+  }),
+);
+
 /** Puts another page inside this one, away from its corner. */
 const addFrame = (page: Page | Frame, address: string): Promise<void> =>
   page.evaluate(async (src) => {
@@ -291,7 +398,8 @@ void test(
         await note.pressSequentially("!");
         assert.equal(await note.inputValue(), "elsewhere!", "the frame gets its keys back");
         const since = (await recorder.lines()).slice(already);
-        const kinds = kindsOf(since);
+        // The app's own worker can still get an answer. One of the frame would come with a request.
+        const kinds = kindsOf(since).filter((kind) => kind !== "answer");
         assert.deepEqual(kinds, ["mark", "described", "evidence"], since.join("\n"));
         assert.match(
           since.join("\n"),

@@ -1,14 +1,27 @@
 // Which fields hold a password, one-time code or card number. When in doubt, a field is secret.
 
 import { innermostFocus, isFrame, scriptIn } from "./frames.ts";
-import type { Secrets } from "./generated.ts";
+import type { Secrets, TypedBy } from "./generated.ts";
 import { send } from "./messages.ts";
 
 const SECRET_AUTOCOMPLETE =
   /(?:^|\s)(?:cc-\S+|current-password|new-password|one-time-code)(?:\s|$)/iu;
 
 /** For fields whose app doesn't say what they are for. */
-const SECRET_NAME = /passw|pwd|card.?num|cvc|cvv|one.?time.?code|(?:^|[^a-z])otp/iu;
+const SECRET_NAME =
+  /passw|passphrase|passcode|pwd|secret|token|api.?key|private.?key|card.?n(?:um|o)|cc.?n(?:um|o)|cvc|cvv|security.?code|mfa|2fa|one.?time.?code|(?:^|[^a-z])(?:otp|pin(?:$|[^a-z]))|otp(?:$|[^a-z])/iu;
+/** Their value isn't typed. */
+const NOT_TYPED = new Set([
+  "button",
+  "checkbox",
+  "color",
+  "file",
+  "image",
+  "radio",
+  "range",
+  "reset",
+  "submit",
+]);
 
 /** Fields that once were for a password. "Show password" turns them into plain text fields. */
 const wasPassword = new WeakSet<Element>();
@@ -20,6 +33,11 @@ const isPassword = (element: Element): boolean =>
 const nameOf = (element: Element): string =>
   `${element.getAttribute("name") ?? ""} ${element.getAttribute("id") ?? ""}`;
 
+const isTypedIn = (element: Element): boolean =>
+  element.localName === "textarea" ||
+  (element.localName === "input" &&
+    !NOT_TYPED.has(element.getAttribute("type")?.toLowerCase() ?? ""));
+
 export const isSecret = (element: Element): boolean => {
   if (isPassword(element)) {
     wasPassword.add(element);
@@ -27,7 +45,7 @@ export const isSecret = (element: Element): boolean => {
   return (
     wasPassword.has(element) ||
     SECRET_AUTOCOMPLETE.test(element.getAttribute("autocomplete") ?? "") ||
-    (element.localName === "input" && SECRET_NAME.test(nameOf(element)))
+    (isTypedIn(element) && SECRET_NAME.test(nameOf(element)))
   );
 };
 
@@ -39,18 +57,31 @@ const numbers = new WeakMap<Element, number>();
 let lastNumber = 0;
 
 /** The program keeps the text in memory, and compares with it what the app sends. */
-const tell = (field: number, text: string): void => {
-  send({ kind: "secret-typed", field, text });
+const tell = (field: number, by: TypedBy, text: string): void => {
+  send({ kind: "secret-typed", field, by, text });
 };
 
-const tellValue = (field: Element, text: string): void => {
-  let number = numbers.get(field);
-  if (number === undefined) {
-    lastNumber += 1;
-    number = lastNumber;
-    numbers.set(field, number);
+const numberOf = (field: Element): number => {
+  const known = numbers.get(field);
+  if (known !== undefined) {
+    return known;
   }
-  tell(number, text);
+  lastNumber += 1;
+  numbers.set(field, lastNumber);
+  return lastNumber;
+};
+
+/** The keys since the user came to a field. The app can handle them itself, so that they never become its value. */
+let keys = "";
+
+const noteKey = (field: Element, { key, ctrlKey, altKey, metaKey }: KeyboardEvent): void => {
+  const isText = /^.$/su.test(key) && !metaKey && (!ctrlKey || altKey);
+  if (key === "Backspace") {
+    keys = keys.replace(/.$/su, "");
+  } else if (isText) {
+    keys += key;
+    tell(numberOf(field), "keys", keys);
+  }
 };
 
 /** Components with a field inside that no script can see, in which something was typed. */
@@ -64,6 +95,7 @@ const startUnseen = (): void => {
   lastNumber += 1;
   unseen = { field: lastNumber, text: "" };
   isMovedInside = false;
+  keys = "";
 };
 
 const noteUnseen = (component: Element, { inputType, data }: InputEvent): void => {
@@ -76,7 +108,7 @@ const noteUnseen = (component: Element, { inputType, data }: InputEvent): void =
     return;
   }
   unseen = { field, text: isAdded ? text + data : text.replace(/.$/su, "") };
-  tell(field, unseen.text);
+  tell(field, "value", unseen.text);
 };
 
 /** The innermost element that got the event, also inside an open component. */
@@ -86,13 +118,21 @@ export const targetOf = (event: Event): Element => {
     return inner;
   }
   // An element that the app moved here from a frame has the classes of that frame.
-  return (event instanceof UIEvent ? innermostFocus() : null) ?? document.documentElement;
+  return (
+    (event instanceof UIEvent || event instanceof ClipboardEvent ? innermostFocus() : null) ??
+    document.documentElement
+  );
 };
 
 const MOVES = /^(?:Arrow|Home$|End$|Page)/u;
 
 const onKeyDown = (event: KeyboardEvent): void => {
-  if (event.key === "Tab") {
+  const field = targetOf(event);
+  if (event.isTrusted && (isSecret(field) || mayHideField(field))) {
+    noteKey(field, event);
+  }
+  // Enter often leads to the next field, and nobody can see that inside a component.
+  if (event.key === "Tab" || event.key === "Enter") {
     startUnseen();
   } else if (MOVES.test(event.key) || (event.ctrlKey && !event.altKey) || event.metaKey) {
     isMovedInside = true;
@@ -135,12 +175,24 @@ export const watchSecretFields = (): void => {
   }
   addEventListener("keydown", onKeyDown, options);
   addEventListener(
+    "paste",
+    (event) => {
+      const field = targetOf(event);
+      if (event.isTrusted && isSecret(field)) {
+        // Whole, because the app can spread it over several fields.
+        keys = event.clipboardData?.getData("text/plain") ?? "";
+        tell(numberOf(field), "keys", keys);
+      }
+    },
+    options,
+  );
+  addEventListener(
     "input",
     (event) => {
       const field = targetOf(event);
       const text = valueOf(field);
       if (text !== undefined && isSecret(field)) {
-        tellValue(field, text);
+        tell(numberOf(field), "value", text);
       } else if (
         text === undefined &&
         event.isTrusted &&
@@ -175,6 +227,9 @@ const everyElement = (root: Document | ShadowRoot): Element[] => {
   );
   return elements.concat(inside);
 };
+
+export const framesInside = (): Element[] =>
+  everyElement(document).filter((element) => isFrame(element));
 
 /** Chromium shows a password field as dots, so only other secret fields can be read. */
 const isReadable = (element: Element): boolean =>

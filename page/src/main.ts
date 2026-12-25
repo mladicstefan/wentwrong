@@ -2,8 +2,8 @@
 import { type Popup, openPopup } from "./popup.ts";
 import { flush, recordInput } from "./input.ts";
 import { readMessage, readSettings, send } from "./messages.ts";
-import { focusOn, innermostFocus, pagesAround, scriptAtTop } from "./frames.ts";
-import { watchSecretFields } from "./secrets.ts";
+import { focusOn, innermostFocus, pagesAround, scriptAtTop, scriptIn } from "./frames.ts";
+import { framesInside, watchSecretFields } from "./secrets.ts";
 import { makeShield } from "./shield.ts";
 
 export { secretsOnScreen } from "./secrets.ts";
@@ -86,7 +86,7 @@ export const receive = (text: string): void => {
       for (const { recorder } of pagesAround()) {
         recorder?.lower();
       }
-      lower();
+      lowerInside();
       break;
     }
     case "saved": {
@@ -97,6 +97,14 @@ export const receive = (text: string): void => {
       popup?.notSaved(message.because);
       break;
     }
+  }
+};
+
+/** In this page and in every frame of the app inside it. */
+export const lowerInside = (): void => {
+  lower();
+  for (const frame of framesInside()) {
+    scriptIn(frame)?.lowerInside();
   }
 };
 

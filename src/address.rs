@@ -71,10 +71,10 @@ impl Address {
                 Origin::of(&whole).map_or_else(|| LEFT_OUT.to_owned(), |Origin(origin)| format!("{origin}/{LEFT_OUT}")),
             );
         }
-        Self(match privacy.data() {
-            Data::MadeUp if !privacy.is_unseen() => clean_address(&whole),
-            Data::MadeUp | Data::MayBeReal => whole.split(['?', '#']).next().unwrap_or_default().to_owned(),
-        })
+        Self(clean_address(match privacy.data() {
+            Data::MadeUp => &whole,
+            Data::MayBeReal => whole.split(['?', '#']).next().unwrap_or_default(),
+        }))
     }
 }
 
@@ -115,6 +115,8 @@ mod tests {
                 assert!(!saved.contains("SECRET"), "{saved}");
             }
         }
+        let Address(saved) = Address::new("https://a.example/b;jsessionid=SECRET?c", &real);
+        assert!(!saved.contains("SECRET"), "{saved}");
         for url in ["https://a.example/b?SECRET", "https://a.example#SECRET", "/b?c#SECRET", "?SECRET"] {
             let Address(saved) = Address::new(url, &real);
             assert!(!saved.contains("SECRET"), "{saved}");

@@ -4,7 +4,7 @@
 use crate::address::Data;
 use crate::credentials::clean_body;
 use crate::log::{Body, LeftOut};
-use crate::page_messages::{FieldNumber, TypedText, Words};
+use crate::page_messages::{FieldNumber, TypedBy, TypedText, Words};
 use crate::targets::PageScript;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
@@ -12,10 +12,12 @@ use std::time::{Duration, Instant};
 
 /// Shorter ones are in almost any text.
 const SHORTEST: usize = 3;
-/// Each key makes a new value. An app that sends one of them does so soon.
+/// Each key makes a new value. Short ones are in many texts, and an app that sends one of them does so soon.
 const HALF_TYPED_FOR: Duration = Duration::from_secs(10);
+const LONG_ENOUGH_TO_KEEP: usize = 6;
 /// Longer numbers are never part of another one by chance.
 const LONGEST_CODE: usize = 11;
+const SHORTEST_IN_PIECES: usize = 4;
 const MOST_FIELDS_FOR_ONE_CODE: usize = 12;
 /// A text can be written in a text, which is written in a text.
 const DEEPEST: usize = 8;
@@ -29,9 +31,11 @@ pub(crate) struct Privacy {
     is_unseen: bool,
 }
 
+pub(crate) type FieldName = (PageScript, FieldNumber, TypedBy);
+
 #[derive(Debug)]
 struct Field {
-    of: (PageScript, FieldNumber),
+    of: FieldName,
     now: Secret,
     before: Vec<(Secret, Option<Instant>)>,
 }
@@ -57,25 +61,24 @@ impl Privacy {
         self.is_unseen = true;
     }
 
-    pub(crate) fn on_typed(&mut self, script: PageScript, number: FieldNumber, text: TypedText) {
-        let of = (script, number);
+    pub(crate) fn on_typed(&mut self, of: FieldName, text: TypedText) {
         let now = Secret::new(text);
         let Some(field) = self.fields.iter_mut().find(|field| field.of == of) else {
             self.fields.push(Field { of, now, before: Vec::new() });
             return;
         };
         let before = std::mem::replace(&mut field.now, now);
-        let until = before.text.is_continued_by(&field.now.text).then(|| Instant::now().checked_add(HALF_TYPED_FOR));
+        let is_brief = before.folded.0.len() < LONG_ENOUGH_TO_KEEP && before.text.is_continued_by(&field.now.text);
+        let until = is_brief.then(|| Instant::now().checked_add(HALF_TYPED_FOR));
         field.before.retain(|(_, until)| until.is_none_or(|until| until > Instant::now()));
         field.before.push((before, until.flatten()));
     }
 
-    pub(crate) const fn is_unseen(&self) -> bool {
-        self.is_unseen
-    }
-
     /// Whether something typed in a secret field is in the text, however the app has written it.
     pub(crate) fn holds_secret(&self, text: &str) -> bool {
+        if self.is_unseen {
+            return true;
+        }
         if self.fields.is_empty() {
             return false;
         }
@@ -96,23 +99,35 @@ impl Privacy {
         }) || self.codes().iter().any(is_in)
     }
 
-    /// A code is often typed in one field for each digit.
+    /// A code or card number is often typed in several fields.
     fn codes(&self) -> Vec<TypedText> {
-        let pieces: Vec<&str> = self
-            .fields
-            .iter()
-            .map(|field| field.now.folded.0.as_str())
-            .filter(|piece| (1..SHORTEST).contains(&piece.len()))
-            .collect();
-        let most = pieces.len().min(MOST_FIELDS_FOR_ONE_CODE);
-        let runs = (2..=most).flat_map(|length| pieces.windows(length));
-        runs.flat_map(|run| [TypedText(run.concat()), TypedText(run.join(","))]).collect()
+        let pieces_by = |by| {
+            let fields = self.fields.iter().filter(move |field| field.of.2 == by);
+            let pieces = fields.map(|field| field.now.folded.0.as_str());
+            let is_piece = |piece: &&str| {
+                !piece.is_empty() && (piece.len() < SHORTEST || piece.bytes().all(|byte| byte.is_ascii_digit()))
+            };
+            pieces.filter(is_piece).collect::<Vec<_>>()
+        };
+        let mut codes = Vec::new();
+        for pieces in [pieces_by(TypedBy::Value), pieces_by(TypedBy::Keys)] {
+            for run in (2..=pieces.len().min(MOST_FIELDS_FOR_ONE_CODE)).flat_map(|length| pieces.windows(length)) {
+                let code = run.concat();
+                if code.len() >= SHORTEST_IN_PIECES {
+                    codes.push(TypedText(code));
+                }
+                if run.len() >= SHORTEST_IN_PIECES && run.iter().all(|piece| piece.len() == 1) {
+                    codes.push(TypedText(run.join(",")));
+                }
+            }
+        }
+        codes
     }
 
     /// What the app sent, without the logins in it.
     pub(crate) fn body(&self, text: Result<String, LeftOut>) -> Body {
         let clean = text.and_then(|text| {
-            let clean = (!self.is_unseen && !self.holds_secret(&text)).then(|| clean_body(&text)).flatten();
+            let clean = (!self.holds_secret(&text)).then(|| clean_body(&text)).flatten();
             clean.ok_or(LeftOut::HoldsSecret)
         });
         match clean {
@@ -135,7 +150,9 @@ impl Secret {
         // One that is written in itself too often is only found as it is.
         let plain = decoded(&text.0).unwrap_or_else(|| text.0.to_lowercase());
         let folded = TypedText(without_separators(&plain));
-        let in_base64 = (0..3).filter_map(|before| in_base64(before, &text.0)).collect();
+        // The app can write it as JSON or for an address before it turns the whole into base64.
+        let spelled = [text.0.clone(), in_json(&text.0), in_address(&text.0)];
+        let in_base64 = spelled.iter().flat_map(|text| (0..3).filter_map(|before| in_base64(before, text))).collect();
         Self { text, folded, in_base64 }
     }
 }
@@ -150,6 +167,20 @@ impl TypedText {
         let at_end = text.chars().rev().zip(next.chars().rev()).take_while(same).count();
         next.chars().count() == length.saturating_add(1) && at_start.saturating_add(at_end) >= length
     }
+}
+
+fn in_json(text: &str) -> String {
+    text.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+/// As `encodeURIComponent` writes it.
+fn in_address(text: &str) -> String {
+    let write = |byte: u8| match byte {
+        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' => char::from(byte).to_string(),
+        _ if b"-_.!~*'()".contains(&byte) => char::from(byte).to_string(),
+        _ => format!("%{byte:02X}"),
+    };
+    text.bytes().map(write).collect()
 }
 
 /// How it looks in base64 after 0, 1 or 2 other bytes: only the characters that nothing beside it can change.
@@ -194,6 +225,11 @@ fn decoded(text: &str) -> Option<String> {
 pub(crate) fn decode(mut rest: &[u8]) -> Vec<u8> {
     let mut plain = Vec::with_capacity(rest.len());
     while let Some((first, after)) = rest.split_first() {
+        if let Some((plain_byte, after)) = from_xml(rest) {
+            plain.push(plain_byte);
+            rest = after;
+            continue;
+        }
         let (length, digits) = match first {
             b'%' => (2, Some(after)),
             b'\\' => (4, after.strip_prefix(b"u")),
@@ -214,6 +250,12 @@ pub(crate) fn decode(mut rest: &[u8]) -> Vec<u8> {
     plain
 }
 
+fn from_xml(text: &[u8]) -> Option<(u8, &[u8])> {
+    const NAMES: [(&[u8], u8); 6] =
+        [(b"&amp;", b'&'), (b"&lt;", b'<'), (b"&gt;", b'>'), (b"&quot;", b'"'), (b"&#39;", b'\''), (b"&apos;", b'\'')];
+    NAMES.iter().find_map(|(name, plain)| Some((*plain, text.strip_prefix(*name)?)))
+}
+
 fn hexadecimal(text: &[u8], length: usize) -> Option<(u32, &[u8])> {
     let (digits, after) = text.split_at_checked(length)?;
     let code = digits
@@ -224,7 +266,7 @@ fn hexadecimal(text: &[u8], length: usize) -> Option<(u32, &[u8])> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Body, Data, FieldNumber, LeftOut, PageScript, Privacy, TypedText};
+    use super::{Body, Data, FieldNumber, LeftOut, PageScript, Privacy, TypedBy, TypedText};
     use crate::chromium::{ContextId, SessionId};
 
     fn page() -> PageScript {
@@ -235,7 +277,7 @@ mod tests {
     fn typed(texts: &[&str]) -> Privacy {
         let mut privacy = Privacy::new(Data::MadeUp);
         for (number, text) in (0..).zip(texts) {
-            privacy.on_typed(page(), FieldNumber(number), TypedText((*text).to_owned()));
+            privacy.on_typed((page(), FieldNumber(number), TypedBy::Value), TypedText((*text).to_owned()));
         }
         privacy
     }
@@ -261,6 +303,12 @@ mod tests {
         ] {
             assert!(typed(&[secret]).holds_secret(spelled), "{secret} in {spelled}");
         }
+        let quoted = "a\"b\\c&d";
+        for spelled in ["ImFcImJcXGMmZCI", "ImElMjJiJTVDYyUyNmQi", "a&quot;b\\c&amp;d"] {
+            assert!(typed(&[quoted]).holds_secret(spelled), "{spelled}");
+        }
+        assert!(typed(&["5311", "2723", "8456", "9012"]).holds_secret(r#"{"n":"5311272384569012"}"#));
+        assert!(typed(&["731", "942"]).holds_secret("code=731942"));
         let code = typed(&["x", "Other", "1", "2", "3", "4", "5", "6"]);
         assert!(code.holds_secret("code=123456") && code.holds_secret(r#"["1","2","3","4","5","6"]"#));
     }
@@ -276,13 +324,17 @@ mod tests {
         ] {
             assert!(!typed(&[secret]).holds_secret(other), "{secret} in {other}");
         }
+        let code = typed(&["1", "2", "3", "4", "5", "6"]);
+        for other in [r#"{"point":[1,2]}"#, r#"{"box":[11,22]}"#, r#"{"price":"1,250.00"}"#, r#"{"id":234}"#] {
+            assert!(!code.holds_secret(other), "{other}");
+        }
     }
 
     #[test]
     fn an_earlier_secret_is_still_known() {
         let mut privacy = typed(&["Secret-one"]);
-        for text in ["", "S", "Secret-two"] {
-            privacy.on_typed(page(), FieldNumber(0), TypedText(text.to_owned()));
+        for text in ["", "S", "Secret-two", "Secret-two!"] {
+            privacy.on_typed((page(), FieldNumber(0), TypedBy::Value), TypedText(text.to_owned()));
         }
         assert!(privacy.holds_secret("Secret-one") && privacy.holds_secret("Secret-two"));
         assert!(!format!("{privacy:?}").contains("Secret-"), "a debug text shows it");
