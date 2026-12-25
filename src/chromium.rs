@@ -4,6 +4,7 @@
 use crate::page_messages::Millis;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::value::RawValue;
+use std::collections::BTreeMap;
 
 pub(crate) trait Command: Serialize {
     const METHOD: &'static str;
@@ -28,8 +29,11 @@ macro_rules! commands {
 
 commands! {
     GetVersion = "Browser.getVersion" {} -> Version;
-    GetTargets = "Target.getTargets" {} -> Targets;
-    AttachToTarget = "Target.attachToTarget" { target_id: TargetId, flatten: bool } -> Attached;
+    /// New tabs, frames and workers wait until this program has set them up, so nothing of them is missed.
+    AttachToAll = "Target.setAutoAttach" { auto_attach: bool, wait_for_debugger_on_start: bool, flatten: bool } -> Nothing;
+    DetachFrom<'a> = "Target.detachFromTarget" { session_id: &'a SessionId } -> Nothing;
+    RunIfWaiting = "Runtime.runIfWaitingForDebugger" {} -> Nothing;
+    BringToFront = "Page.bringToFront" {} -> Nothing;
     EnablePage = "Page.enable" {} -> Nothing;
     EnableRuntime = "Runtime.enable" {} -> Nothing;
     EnableNetwork = "Network.enable" { max_post_data_size: u32 } -> Nothing;
@@ -39,7 +43,9 @@ commands! {
     SkipAllPauses = "Debugger.setSkipAllPauses" { skip: bool } -> Nothing;
     SetAsyncCallStackDepth = "Runtime.setAsyncCallStackDepth" { max_depth: u32 } -> Nothing;
     AddBinding<'a> = "Runtime.addBinding" { name: &'a str, execution_context_name: &'a str } -> Nothing;
-    AddScript<'a> = "Page.addScriptToEvaluateOnNewDocument" { source: String, world_name: &'a str } -> Ignored;
+    AddScript<'a> = "Page.addScriptToEvaluateOnNewDocument" {
+        source: &'a str, world_name: &'a str, run_immediately: bool
+    } -> Ignored;
     Navigate<'a> = "Page.navigate" { url: &'a str } -> Navigated;
     CallFunction<'a> = "Runtime.callFunctionOn" {
         function_declaration: &'a str, execution_context_id: ContextId, arguments: Vec<Argument>
@@ -47,6 +53,9 @@ commands! {
     ReadPage<'a> = "Runtime.callFunctionOn" {
         function_declaration: &'a str, execution_context_id: ContextId, return_by_value: bool
     } -> PageText;
+    AskPage<'a> = "Runtime.callFunctionOn" {
+        function_declaration: &'a str, execution_context_id: ContextId, arguments: Vec<Argument>, return_by_value: bool
+    } -> YesOrNo;
     CaptureScreenshot<'a> = "Page.captureScreenshot" { format: &'a str, quality: u8 } -> Screenshot;
     GetAccessibilityTree = "Accessibility.getFullAXTree" {} -> Ignored;
     GetResponseBody<'a> = "Network.getResponseBody" { request_id: &'a RequestId } -> ResponseBody;
@@ -65,7 +74,7 @@ macro_rules! names {
         pub(crate) struct $name($inner);
     )*};
 }
-names!(TargetId(String), SessionId(String), FrameId(String), RequestId(String), StreamHandle(String), ContextId(u64));
+names!(SessionId(String), FrameId(String), RequestId(String), StreamHandle(String), ContextId(u64));
 
 /// An answer whose content is saved or passed on without looking inside.
 pub(crate) type Ignored = Box<RawValue>;
@@ -79,23 +88,17 @@ pub(crate) struct Version {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Targets {
-    pub(crate) target_infos: Vec<TargetInfo>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub(crate) struct TargetInfo {
-    pub(crate) target_id: TargetId,
     #[serde(rename = "type")]
     pub(crate) kind: String,
+    pub(crate) url: String,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Attached {
     pub(crate) session_id: SessionId,
+    pub(crate) target_info: TargetInfo,
 }
 
 #[derive(Debug, Deserialize)]
@@ -123,6 +126,16 @@ pub(crate) struct PageText {
 #[derive(Debug, Deserialize)]
 pub(crate) struct TextObject {
     pub(crate) value: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct YesOrNo {
+    pub(crate) result: Flag,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Flag {
+    pub(crate) value: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -167,8 +180,19 @@ impl TryFrom<String> for Base64 {
 /// The events this program listens to.
 #[derive(Debug)]
 pub(crate) enum Event {
+    Attached(Attached),
+    Detached(Detached),
+    TracingComplete(TracingComplete),
+    /// Something in a tab, frame or worker.
+    Inside(Box<Inside>),
+}
+
+#[derive(Debug)]
+pub(crate) enum Inside {
     PageMessage(BindingCalled),
     ContextCreated(ContextCreated),
+    ContextDestroyed(ContextDestroyed),
+    ContextsCleared(Nothing),
     FrameNavigated(FrameNavigated),
     NavigatedWithinDocument(NavigatedWithinDocument),
     Console(ConsoleCalled),
@@ -178,8 +202,13 @@ pub(crate) enum Event {
     LoadingFinished(LoadingFinished),
     LoadingFailed(LoadingFailed),
     ServerMessage(ServerMessage),
-    TracingComplete(TracingComplete),
-    Detached(Detached),
+    SocketCreated(SocketCreated),
+    SocketAsked(SocketAsked),
+    SocketAnswered(SocketAnswered),
+    SocketSent(SocketFrame),
+    SocketGot(SocketFrame),
+    SocketFailed(SocketFailed),
+    SocketClosed(SocketClosed),
 }
 
 #[derive(Debug, Deserialize)]
@@ -195,10 +224,25 @@ pub(crate) struct ContextCreated {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Context {
     pub(crate) id: ContextId,
     pub(crate) origin: String,
     pub(crate) name: String,
+    /// Not in workers.
+    pub(crate) aux_data: Option<ContextFrame>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ContextFrame {
+    pub(crate) frame_id: FrameId,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ContextDestroyed {
+    pub(crate) execution_context_id: ContextId,
 }
 
 #[derive(Debug, Deserialize)]
@@ -303,12 +347,26 @@ pub(crate) struct RequestSent {
     pub(crate) redirect_response: Option<Response>,
     #[serde(rename = "type")]
     pub(crate) kind: Option<String>,
+    pub(crate) frame_id: Option<FrameId>,
 }
 
+pub(crate) type RawHeaders = BTreeMap<String, String>;
+
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Request {
     pub(crate) url: String,
     pub(crate) method: String,
+    pub(crate) headers: RawHeaders,
+    #[serde(default)]
+    pub(crate) has_post_data: bool,
+    /// Missing for files and for bodies longer than `max_post_data_size`.
+    pub(crate) post_data_entries: Option<Vec<PostData>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct PostData {
+    pub(crate) bytes: Option<Base64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -321,6 +379,7 @@ pub(crate) struct Initiator {
 pub(crate) struct Response {
     pub(crate) status: u16,
     pub(crate) mime_type: String,
+    pub(crate) headers: RawHeaders,
 }
 
 #[derive(Debug, Deserialize)]
@@ -353,6 +412,79 @@ pub(crate) struct ServerMessage {
     pub(crate) timestamp: Ticks,
     pub(crate) event_name: String,
     pub(crate) data: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SocketCreated {
+    pub(crate) request_id: RequestId,
+    pub(crate) url: String,
+    pub(crate) initiator: Option<Initiator>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SocketAsked {
+    pub(crate) request_id: RequestId,
+    pub(crate) timestamp: Ticks,
+    pub(crate) wall_time: Seconds,
+    pub(crate) request: SocketHeaders,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct SocketHeaders {
+    pub(crate) headers: RawHeaders,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SocketAnswered {
+    pub(crate) request_id: RequestId,
+    pub(crate) timestamp: Ticks,
+    pub(crate) response: SocketResponse,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct SocketResponse {
+    pub(crate) status: u16,
+    pub(crate) headers: RawHeaders,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SocketFrame {
+    pub(crate) request_id: RequestId,
+    pub(crate) timestamp: Ticks,
+    pub(crate) response: SocketPayload,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SocketPayload {
+    /// 1 is text. Everything else comes as base64.
+    pub(crate) opcode: u8,
+    pub(crate) payload_data: String,
+}
+
+impl SocketPayload {
+    pub(crate) const fn is_text(&self) -> bool {
+        self.opcode == 1
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SocketFailed {
+    pub(crate) request_id: RequestId,
+    pub(crate) timestamp: Ticks,
+    pub(crate) error_message: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SocketClosed {
+    pub(crate) request_id: RequestId,
+    pub(crate) timestamp: Ticks,
 }
 
 #[derive(Debug, Deserialize)]

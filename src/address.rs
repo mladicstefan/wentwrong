@@ -1,5 +1,6 @@
 //! Web addresses. An [`Address`] is the only form in which one can reach the recording.
 
+use crate::credentials::clean_fields;
 use serde::Serialize;
 
 /// Whether the app shows only made-up data. Everything that could show real data depends on this.
@@ -18,6 +19,11 @@ pub(crate) enum Data {
 pub(crate) struct Origin(String);
 
 impl Origin {
+    /// Of a page, frame or worker, which can also be a file that the app made itself (`blob:`).
+    pub(crate) fn of_document(url: &str) -> Option<Self> {
+        Self::of(url.strip_prefix("blob:").unwrap_or(url))
+    }
+
     /// `None` for anything that is not a plain `http` or `https` address. A host that Chromium would
     /// rewrite matches nothing, so nothing is recorded there by mistake.
     pub(crate) fn of(url: &str) -> Option<Self> {
@@ -37,12 +43,16 @@ impl Origin {
     }
 }
 
-/// An address without what must not be saved: never a login, and what follows `?` or `#` only for made-up data.
+/// An address without what must not be saved: never a login or token, and what follows `?` or `#` only for made-up data.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub(crate) struct Address(String);
 
 impl Address {
+    pub(crate) fn into_text(self) -> String {
+        self.0
+    }
+
     pub(crate) fn new(url: &str, data: Data) -> Self {
         // A `data:` address holds the whole file, so only its type is an address.
         if let Some((kind, _)) = url.split_once(',').filter(|_| url.starts_with("data:")) {
@@ -56,7 +66,7 @@ impl Address {
         });
         let whole = without_login.unwrap_or_else(|| url.to_owned());
         Self(match data {
-            Data::MadeUp => whole,
+            Data::MadeUp => clean_fields(&whole),
             Data::MayBeReal => whole.split(['?', '#']).next().unwrap_or_default().to_owned(),
         })
     }

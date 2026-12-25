@@ -1,4 +1,5 @@
 // Runs the real program with a real Chromium. The test drives the window as a user would.
+import { type App, startApp } from "./app.ts";
 import { type Browser, type CDPSession, type Page, chromium } from "playwright-core";
 import { type ChildProcess, spawn } from "node:child_process";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
@@ -71,7 +72,7 @@ const readTree = async (folder: string): Promise<{ name: string; bytes: Buffer }
 };
 
 /** What a screen reader gets, one line per element. */
-const readScreen = async (devtools: CDPSession): Promise<string[]> => {
+export const readScreen = async (devtools: CDPSession): Promise<string[]> => {
   const { nodes } = await devtools.send("Accessibility.getFullAXTree");
   return nodes
     .filter((node) => !node.ignored)
@@ -149,3 +150,44 @@ export const untilShown = (screen: Recorder["screen"], text: string): Promise<st
     const shown = await screen();
     return shown.some((line) => line.includes(text)) ? shown : undefined;
   });
+
+export const MADE_UP = 'data = "made-up"\nname-attribute = "data-name"';
+
+/** Runs the test with an app and a recorder of its own. */
+export const record =
+  (settings: string, use: (recorder: Recorder, app: App) => Promise<void>) =>
+  async (): Promise<void> => {
+    const app = await startApp();
+    const recorder = await startRecorder(`${app.url}/orders?ADDRESS-TEXT`, settings);
+    try {
+      await use(recorder, app);
+    } finally {
+      await recorder.stop();
+      app.close();
+    }
+  };
+
+/** Where these texts are on the disk, in any file and in both encodings that Chromium uses. */
+export const findOnDisk = async (
+  { disk }: Recorder,
+  texts: readonly string[],
+): Promise<string[]> => {
+  const files = await disk();
+  return texts.flatMap((text) =>
+    files
+      .filter(({ bytes }) => bytes.includes(text) || bytes.includes(Buffer.from(text, "utf16le")))
+      .map(({ name }) => `${text} in ${name.replace(/\d{13}/u, "*")}`),
+  );
+};
+
+/** The characters that were recorded, one after the other. */
+export const typedText = (lines: readonly string[]): string =>
+  lines
+    .map(
+      (line) =>
+        /"key-down","key":\{"is":"text","text":"(?<text>.)"/u.exec(line)?.groups?.["text"] ?? "",
+    )
+    .join("");
+
+export const kindsOf = (lines: readonly string[]): (string | undefined)[] =>
+  lines.map((line) => /"kind":"(?<kind>[\w-]+)"/u.exec(line)?.groups?.["kind"]);

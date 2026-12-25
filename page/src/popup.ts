@@ -1,27 +1,63 @@
 // The popup where the user says what went wrong. It lives in the page, but the app can't see into it.
 import type { MarkNumber, Place, WordsAre } from "./generated.ts";
+import { isFrame } from "./frames.ts";
 import { send } from "./messages.ts";
 
 const STYLE = `
   :host { all: initial; }
   dialog {
-    color-scheme: light dark; background: Canvas; color: CanvasText;
-    font: 16px/1.5 system-ui, sans-serif;
-    border: 2px solid; border-radius: 8px; box-shadow: 0 8px 32px rgb(0 0 0 / 40%);
-    box-sizing: border-box; width: min(30rem, 100vw - 16px); max-height: calc(100vh - 16px);
-    padding: 16px; margin: auto 16px 16px auto;
+    color-scheme: light dark;
+    --back: light-dark(#ffffff, #1c1d21);
+    --raised: light-dark(#f4f5f7, #26282d);
+    --line: light-dark(#d5d8de, #3d4048);
+    --field-line: light-dark(#7a808c, #878d99);
+    --text: light-dark(#17181c, #f1f2f4);
+    --quiet: light-dark(#565b66, #b3b8c2);
+    --accent: light-dark(#b3261e, #ff8a80);
+    --good: light-dark(#1b6e3a, #7ed99a);
+    background: var(--back); color: var(--text);
+    font: 15px/1.5 system-ui, sans-serif;
+    border: 1px solid var(--line); border-radius: 14px;
+    box-shadow: 0 1px 2px rgb(0 0 0 / 12%), 0 16px 48px rgb(0 0 0 / 28%);
+    box-sizing: border-box; width: min(27rem, 100vw - 16px); max-height: calc(100vh - 16px);
+    padding: 20px; margin: auto 20px 20px auto;
   }
-  @media (width < 34rem) { dialog { margin: auto; } }
-  dialog::backdrop { background: rgb(0 0 0 / 20%); }
+  @media (width < 34rem) { dialog { margin: auto; padding: 16px; } }
+  @media (prefers-reduced-motion: no-preference) {
+    dialog { animation: arrive 140ms ease-out; }
+    @keyframes arrive { from { opacity: 0; transform: translateY(8px); } }
+  }
+  dialog::backdrop { background: rgb(0 0 0 / 24%); }
   /* The wheel must not scroll the app behind the popup. */
   dialog, dialog::backdrop { overflow: auto; overscroll-behavior: contain; }
-  h2 { font-size: 1.25rem; margin: 0 0 8px; }
-  p { margin: 8px 0; overflow-wrap: anywhere; }
-  label { display: block; font-weight: 600; margin-bottom: 8px; }
-  textarea { box-sizing: border-box; width: 100%; min-height: 6rem; font: inherit; resize: vertical; }
-  .buttons { display: flex; flex-wrap: wrap; justify-content: end; gap: 8px; margin-top: 8px; }
-  button { font: inherit; min-height: 44px; padding: 4px 16px; }
-  :focus-visible { outline: 3px solid Highlight; outline-offset: 2px; }
+  h2 { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--quiet); margin: 0 0 12px; }
+  h2::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); }
+  .saved h2 { color: var(--good); }
+  .saved h2::before { background: var(--good); }
+  p { margin: 0; overflow-wrap: anywhere; }
+  label { display: block; font-size: 19px; line-height: 1.3; font-weight: 650; margin-bottom: 10px; }
+  textarea {
+    box-sizing: border-box; display: block; width: 100%; min-height: 6.5rem; padding: 10px 12px;
+    font: inherit; color: inherit; background: var(--raised);
+    border: 1px solid var(--field-line); border-radius: 9px; resize: vertical;
+  }
+  .included { font-size: 13px; color: var(--quiet); margin-top: 10px; }
+  [role="status"]:not(:empty) { margin-top: 12px; font-size: 14px; }
+  .saved [role="status"] {
+    margin-top: 0; padding: 10px 12px; border-radius: 9px; background: var(--raised);
+    font: 13px/1.5 ui-monospace, monospace;
+  }
+  .buttons { display: flex; flex-wrap: wrap; justify-content: end; gap: 8px; margin-top: 16px; }
+  button {
+    display: inline-flex; align-items: center; gap: 10px; min-height: 44px; padding: 4px 16px;
+    font: inherit; font-weight: 600; color: inherit; background: transparent;
+    border: 1px solid var(--field-line); border-radius: 9px; cursor: pointer;
+  }
+  button:hover { background: var(--raised); }
+  .main { color: var(--back); background: var(--text); border-color: transparent; }
+  .main:hover { background: color-mix(in oklab, var(--text) 85%, var(--back)); }
+  kbd { font: 12px/1 system-ui, sans-serif; padding: 4px 6px; border: 1px solid; border-radius: 5px; }
+  :focus-visible { outline: 3px solid light-dark(#1a5fd0, #9cc2ff); outline-offset: 2px; }
   [hidden] { display: none; }
 `;
 
@@ -33,6 +69,11 @@ const make = <Name extends keyof HTMLElementTagNameMap>(
   const element = Object.assign(document.createElement(name), properties);
   element.append(...children);
   return element;
+};
+
+/** A button says which key does the same. */
+const name = (button: HTMLButtonElement, does: string, key: string): void => {
+  button.replaceChildren(`${does} `, make("kbd", { textContent: key }));
 };
 
 export type Popup = {
@@ -51,7 +92,7 @@ const included = ({ place, words }: Opened): string => {
     return "This page is outside the recorded app. Only your description is saved.";
   }
   return words === "recorded"
-    ? "Saved with it: what you did, a screenshot, the page, server answers and errors."
+    ? "Saved with it: what you did, a screenshot, the page, requests and errors."
     : "Saved with it: what you did and errors. Left out: what you typed, page text and a screenshot.";
 };
 
@@ -75,11 +116,13 @@ export const openPopup = (opened: Opened, closed: () => void): Popup => {
     htmlFor: "text",
     textContent: "What went wrong?",
   });
-  const hint = make("p", { id: "hint", textContent: included(opened) });
+  const hint = make("p", { id: "hint", className: "included", textContent: included(opened) });
   const status = make("p", { role: "status" });
   // Only the form hears its buttons: the shield also stops their clicks. All of them submit the form.
-  const leave = make("button", { type: "submit", textContent: "Cancel (Esc)" });
-  const save = make("button", { type: "submit", textContent: "Save (Ctrl Enter)" });
+  const leave = make("button", { type: "submit" });
+  const save = make("button", { type: "submit", className: "main" });
+  name(leave, "Cancel", "Esc");
+  name(save, "Save", "Ctrl Enter");
   const question = make("div", {}, [label, text, hint]);
   const form = make("form", { noValidate: true }, [
     question,
@@ -94,9 +137,11 @@ export const openPopup = (opened: Opened, closed: () => void): Popup => {
   // Not in the `close` event: it comes later, and F9 or a key for the app could come before it.
   const close = (): void => {
     dialog.close();
-    if (state === "writing") {
-      send({ kind: "cancelled" });
+    // Chromium gives the focus back to an element of this page, but not to a frame.
+    if (focused instanceof HTMLElement && isFrame(focused)) {
+      focused.focus({ preventScroll: true });
     }
+    send({ kind: state === "writing" ? "cancelled" : "closed" });
     host.remove();
     closed();
   };
@@ -114,6 +159,7 @@ export const openPopup = (opened: Opened, closed: () => void): Popup => {
       send({ kind: "described", text: text.value });
     }
   });
+  const focused = document.activeElement;
   root.append(dialog);
   document.documentElement.append(host);
   dialog.showModal();
@@ -128,7 +174,8 @@ export const openPopup = (opened: Opened, closed: () => void): Popup => {
       state = "saved";
       question.hidden = true;
       save.hidden = true;
-      leave.textContent = "Close (Esc)";
+      name(leave, "Close", "Esc");
+      dialog.className = "saved";
       title.textContent = `Event ${opened.mark} saved`;
       status.textContent = folder;
       leave.focus();

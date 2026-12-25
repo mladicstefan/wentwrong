@@ -2,9 +2,11 @@
 import { type Popup, openPopup } from "./popup.ts";
 import { flush, recordInput } from "./input.ts";
 import { readMessage, readSettings, send } from "./messages.ts";
-import { secretsOnScreen, watchPasswordFields } from "./secrets.ts";
+import { scriptAtTop } from "./frames.ts";
+import { watchPasswordFields } from "./secrets.ts";
 import { makeShield } from "./shield.ts";
 
+export { holdsSecret, secretsOnScreen } from "./secrets.ts";
 export { readPage } from "./page.ts";
 
 /** Written in front of this script by `src/page.rs`. */
@@ -13,6 +15,16 @@ declare const recorderSettings: string;
 const HOTKEY = "F9";
 
 let popup: Popup | undefined;
+/** What had the focus when F9 was pressed. A frame forgets it when the popup opens in another one. */
+let focused: Element | null = null;
+
+const innermostFocus = (): Element | null => {
+  let element = document.activeElement;
+  while (element?.shadowRoot?.activeElement) {
+    element = element.shadowRoot.activeElement;
+  }
+  return element;
+};
 
 const onKey = (event: KeyboardEvent): boolean => {
   const isHotkey =
@@ -25,10 +37,11 @@ const onKey = (event: KeyboardEvent): boolean => {
     if (!event.repeat && !shield.isUp()) {
       flush();
       shield.raise();
+      focused = innermostFocus();
       send({
         kind: "mark-asked",
         at: Math.round(performance.timeOrigin + event.timeStamp),
-        secrets: secretsOnScreen(),
+        secrets: scriptAtTop()?.secretsOnScreen() ?? "unknown",
       });
     }
   } else if (popup === undefined && shield.isUp()) {
@@ -52,6 +65,8 @@ export const receive = (text: string): void => {
   const message = readMessage(text);
   switch (message.kind) {
     case "open-popup": {
+      // F9 can have been pressed in a frame.
+      shield.raise();
       try {
         popup = openPopup(message, () => {
           popup = undefined;
@@ -66,6 +81,13 @@ export const receive = (text: string): void => {
       }
       break;
     }
+    case "popup-closed": {
+      if (focused instanceof HTMLElement) {
+        focused.focus({ preventScroll: true });
+      }
+      shield.lowerFromElsewhere();
+      break;
+    }
     case "saved": {
       popup?.saved(message.folder);
       break;
@@ -77,12 +99,11 @@ export const receive = (text: string): void => {
   }
 };
 
-// Frames inside the page are not recorded yet, see step 4 in ROADMAP.md.
-if (globalThis.window === globalThis.window.top) {
-  const settings = readSettings(recorderSettings);
-  shield.start();
-  if (location.origin === settings.origin) {
-    watchPasswordFields();
-    recordInput(settings);
-  }
+const settings = readSettings(recorderSettings);
+// Everywhere, because F9 works in every frame.
+shield.start();
+// An empty frame has no address of its own, but it has the origin of the page that made it.
+if (globalThis.origin === settings.origin) {
+  watchPasswordFields();
+  recordInput(settings);
 }

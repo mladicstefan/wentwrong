@@ -21,6 +21,8 @@ export type Shield = {
   isUp: () => boolean;
   raise: () => void;
   lower: () => void;
+  /** After the popup of another frame. */
+  lowerFromElsewhere: () => void;
 };
 
 /** `onKey` sees every key first. It returns true for keys that the app must never get. */
@@ -30,6 +32,8 @@ export const makeShield = (onKey: (event: KeyboardEvent) => boolean): Shield => 
   const held = new Set<string>();
 
   let isPressedInApp = false;
+  /** The popup was in another frame. A key that is still down was pressed there, so its rest is not for the app. */
+  let hasStrangeKeys = false;
 
   const hidesKey = (event: KeyboardEvent): boolean => {
     const isNewPress = event.type === "keydown" && !event.repeat;
@@ -47,7 +51,8 @@ export const makeShield = (onKey: (event: KeyboardEvent) => boolean): Shield => 
     if (isNewPress || event.type === "keyup") {
       held.delete(event.code);
     }
-    if (wasHeld && !isNewPress) {
+    hasStrangeKeys &&= !isNewPress;
+    if ((wasHeld || hasStrangeKeys) && !isNewPress) {
       event.preventDefault();
       return true;
     }
@@ -89,6 +94,10 @@ export const makeShield = (onKey: (event: KeyboardEvent) => boolean): Shield => 
     },
     lower: () => {
       up = false;
+    },
+    lowerFromElsewhere: () => {
+      up = false;
+      hasStrangeKeys = true;
     },
   };
 };

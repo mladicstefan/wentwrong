@@ -46,9 +46,19 @@ impl TryFrom<String> for AttributeName {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub(crate) enum ToPage {
-    OpenPopup { mark: MarkNumber, place: Place, words: WordsAre },
-    Saved { folder: String },
-    NotSaved { because: String },
+    OpenPopup {
+        mark: MarkNumber,
+        place: Place,
+        words: WordsAre,
+    },
+    Saved {
+        folder: String,
+    },
+    NotSaved {
+        because: String,
+    },
+    /// To the frame where F9 was pressed, if the popup was in another one: the app gets its keys back.
+    PopupClosed {},
 }
 
 /// Whether the open page belongs to the recording.
@@ -70,10 +80,19 @@ pub(crate) struct MarkNumber(pub(crate) u32);
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) enum FromPage {
-    Inputs { inputs: Vec<TimedInput> },
-    MarkAsked { at: Millis, secrets: Secrets },
-    Described { text: Description },
+    Inputs {
+        inputs: Vec<TimedInput>,
+    },
+    MarkAsked {
+        at: Millis,
+        secrets: Secrets,
+    },
+    Described {
+        text: Description,
+    },
     Cancelled {},
+    /// The popup is gone, after its words were sent.
+    Closed {},
 }
 
 impl FromPage {
@@ -89,7 +108,7 @@ impl FromPage {
 pub(crate) enum Secrets {
     Hidden,
     Readable,
-    /// A frame is on the screen, and nothing sees into it yet.
+    /// A frame with another address is on the screen, and nothing sees into it.
     Unknown,
 }
 
@@ -124,7 +143,8 @@ pub(crate) struct TimedInput {
     pub(crate) input: Input,
 }
 
-/// Places keep their fractions. A replayed drag was a pixel off without them.
+/// Places count from the corner of the tab, also inside a frame.
+/// They keep their fractions. A replayed drag was a pixel off without them.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "input", rename_all = "kebab-case", deny_unknown_fields)]
@@ -198,7 +218,7 @@ pub(crate) enum Words {
 }
 
 /// A control, named in every way a replay or a reader could look for it.
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Element {
@@ -206,8 +226,20 @@ pub(crate) struct Element {
     id: Option<String>,
     role: String,
     name: Words,
-    /// Its place in the page, as a CSS selector.
+    /// Its place in the page, as a CSS selector. ` >>> ` goes into a frame or a component.
     path: String,
+    /// `None` for a secret field, because some grow with their text.
+    bounds: Option<Bounds>,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Bounds {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
 }
 
 #[cfg(test)]
@@ -230,6 +262,7 @@ mod tests {
             Secrets::decl(&config),
             Description::decl(&config),
             Words::decl(&config),
+            Bounds::decl(&config),
             Element::decl(&config),
             HeldKey::decl(&config),
             Held::decl(&config),
@@ -251,7 +284,7 @@ mod tests {
 
     #[test]
     fn a_message_with_a_wrong_or_extra_value_is_refused() {
-        let element = r#"{"id":null,"role":"button","name":{"is":"left-out"},"path":"body"}"#;
+        let element = r#"{"id":null,"role":"button","name":{"is":"left-out"},"path":"body","bounds":null}"#;
         let key = |key: &str| {
             format!(
                 r#"{{"kind":"inputs","inputs":[{{"at":1,"input":{{"input":"key-up","key":{key},"element":{element}}}}}]}}"#

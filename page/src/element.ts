@@ -1,5 +1,7 @@
 // How a control is named, without any help from the app.
-import type { Element as Named, PageSettings, Words } from "./generated.ts";
+import type { Bounds, Element as Named, PageSettings, Words } from "./generated.ts";
+import { cornerOfFrame } from "./frames.ts";
+import { isSecret } from "./secrets.ts";
 
 const CONTROLS =
   "a[href], button, input, select, textarea, summary, label, [contenteditable], [role], [tabindex]";
@@ -17,7 +19,14 @@ export const describe = (target: Element, settings: PageSettings): Named => {
     role: roleOf(control),
     name: settings.words === "recorded" ? words(nameOf(control), settings) : { is: "left-out" },
     path: pathOf(target),
+    bounds: isSecret(target) ? null : boundsOf(target, cornerOfFrame()),
   };
+};
+
+/** Where it is in the tab, and how large. */
+export const boundsOf = (element: Element, corner: { left: number; top: number }): Bounds => {
+  const { x, y, width, height } = element.getBoundingClientRect();
+  return { x: x + corner.left, y: y + corner.top, width, height };
 };
 
 const roleOf = (element: Element): string => {
@@ -66,12 +75,13 @@ const labelsOf = (element: Element): string => {
   return labels.map((label) => label.textContent).join(" ");
 };
 
-/** A CSS selector. ` >>> ` goes into an open shadow tree. */
+/** A CSS selector. ` >>> ` goes into an open shadow tree or into a frame. */
 const pathOf = (element: Element): string => {
   const steps: string[] = [];
   let current = element;
   for (;;) {
     const { parentElement, localName } = current;
+    const view = current.ownerDocument.defaultView ?? globalThis.window;
     const parent = current.parentNode;
     const sameKind = [...(parent?.children ?? [])].filter((child) => child.localName === localName);
     const step =
@@ -81,11 +91,14 @@ const pathOf = (element: Element): string => {
     if (parentElement !== null) {
       steps.unshift(" > ", step);
       current = parentElement;
-    } else if (parent instanceof ShadowRoot) {
+    } else if (parent instanceof view.ShadowRoot) {
       steps.unshift(" >>> ", step);
       current = parent.host;
-    } else {
+    } else if (view.frameElement === null) {
       return [step, ...steps].join("");
+    } else {
+      steps.unshift(" >>> ", step);
+      current = view.frameElement;
     }
   }
 };

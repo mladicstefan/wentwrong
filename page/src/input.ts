@@ -1,7 +1,8 @@
 // Notes every input: pointer, keys, scrolling, pasted text and the size of the window.
 import type { HeldKey, Input, Key, PageSettings, Pointer, TimedInput } from "./generated.ts";
 import { describe, words } from "./element.ts";
-import { isSecret, mayHideField } from "./secrets.ts";
+import { cornerOfFrame } from "./frames.ts";
+import { isSecret, mayHideField, noteUnseen } from "./secrets.ts";
 import { send } from "./messages.ts";
 
 const MOVES_WAIT_MS = 250;
@@ -53,9 +54,9 @@ const heldOf = (event: KeyboardEvent | WheelEvent): HeldKey[] =>
 const pointerOf = (event: PointerEvent): Pointer =>
   event.pointerType === "touch" || event.pointerType === "pen" ? event.pointerType : "mouse";
 
-const placeOf = (event: MouseEvent): { x: number; y: number } => ({
-  x: event.clientX,
-  y: event.clientY,
+const placeOf = (event: MouseEvent, corner = cornerOfFrame()): { x: number; y: number } => ({
+  x: event.clientX + corner.left,
+  y: event.clientY + corner.top,
 });
 
 /** `undefined`: nothing to note, because it would tell more about a secret. */
@@ -68,6 +69,9 @@ const keyOf = (event: KeyboardEvent, target: Element, settings: PageSettings): K
   }
   const leavesField = key === "Enter" || key === "Tab" || key === "Escape";
   if (!leavesField && (isSecret(target) || mayHideField(target))) {
+    if (!isSecret(target) && key.length === 1) {
+      noteUnseen();
+    }
     const known = lastSecret === target;
     lastSecret = target;
     secretKeys.add(code);
@@ -131,8 +135,9 @@ export const recordInput = (settings: PageSettings): void => {
     note(at, { input: "pointer-cancel", pointer: pointerOf(event) });
   });
   listen("pointermove", (event) => {
+    const corner = cornerOfFrame();
     for (const move of event.getCoalescedEvents()) {
-      note(timeOf(move), { input: "pointer-move", ...placeOf(move) });
+      note(timeOf(move), { input: "pointer-move", ...placeOf(move, corner) });
     }
   });
   listen("wheel", (event, at) => {
@@ -190,10 +195,12 @@ export const recordInput = (settings: PageSettings): void => {
       });
     }
   });
-  listen("resize", (_, at) => {
-    noteSize(at);
-  });
   listen("pagehide", flush);
-  noteSize(Math.round(performance.timeOrigin + performance.now()));
+  if (globalThis.window === globalThis.window.top) {
+    listen("resize", (_, at) => {
+      noteSize(at);
+    });
+    noteSize(Math.round(performance.timeOrigin + performance.now()));
+  }
   setInterval(flush, MOVES_WAIT_MS);
 };

@@ -2,22 +2,26 @@
 
 use crate::address::{Address, Data, Origin};
 use crate::chromium::{
-    CallFunction, CaptureScreenshot, CloseStream, Command, ConsoleCalled, Context, ContextId, EndTracing, Event,
-    ExceptionDetails, FrameId, FrameNavigated, GetAccessibilityTree, GetResponseBody, Navigate, ReadPage, ReadStream,
-    RemoteObject, StartTracing, Version,
+    AskPage, CallFunction, CaptureScreenshot, CloseStream, Command, ConsoleCalled, EndTracing, Event, ExceptionDetails,
+    FrameNavigated, GetAccessibilityTree, GetResponseBody, GetVersion, Inside, Navigate, ReadPage, ReadStream,
+    RemoteObject, SessionId, StartTracing,
 };
-use crate::log::{Argument, Body, Dropped, EventId, LeftOut, PartName, Recorded, Recording, Stack, now};
+use crate::log::{Argument, Body, Dropped, EventId, LeftOut, PartName, Recorded, Recording, Source, Stack, now};
 use crate::marks::Marks;
-use crate::page::{Page, WORLD};
-use crate::page_messages::{FromPage, Millis, Place, TimedInput, Words};
+use crate::outgoing::{CheckId, Checks};
+use crate::page::Browser;
+use crate::page_messages::{FromPage, MarkNumber, Millis, Place, TimedInput, Words};
 use crate::pipe::{Answer, CommandId, Message, PipeError};
-use crate::requests::Requests;
+use crate::requests::{Requests, To};
 use crate::settings::Settings;
-use std::collections::{HashMap, HashSet};
+use crate::targets::{Kind, PageScript, Target, Targets};
+use std::collections::HashMap;
 use std::io;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-const LONGEST_ANSWER: usize = 5_000_000;
+/// The server's answers, and what the app sends.
+pub(crate) const LONGEST_BODY: usize = 5_000_000;
+const START_TAKES_AT_MOST: Duration = Duration::from_secs(30);
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum SessionError {
@@ -25,35 +29,52 @@ pub(crate) enum SessionError {
     Pipe(#[from] PipeError),
     #[error("the recording can't be written: {0}")]
     Disk(#[from] io::Error),
+    #[error("Chromium did not get ready within {} seconds", START_TAKES_AT_MOST.as_secs())]
+    Silent,
+    #[error("Chromium closed before it was ready. Is another recording still open?")]
+    Closed,
 }
 
 /// What an answer is for.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Waiting {
+    Version,
+    /// One of the commands that prepare a tab, frame or worker.
+    SetUp,
     /// Opening the start address.
     Open,
     /// A message to the popup.
     Popup,
-    Body(EventId),
-    Part(crate::page_messages::MarkNumber, PartName),
+    /// Something that may come too late, such as a word to a tab that has just closed.
+    Nothing,
+    Body(EventId, Source),
+    Check(CheckId),
+    Part(MarkNumber, PartName),
     TraceStart,
     TraceEnd,
     TraceChunk,
     TraceClosed,
 }
 
+/// The start address opens once the first tab is ready, so that nothing of it is missed.
+#[derive(Debug)]
+pub(crate) enum Start {
+    WaitsForTab { until: Instant },
+    SetsUp { until: Instant, tab: SessionId, left: usize },
+    Done,
+}
+
 pub(crate) struct Session<'a> {
-    pub(crate) page: Page,
+    pub(crate) browser: Browser,
     pub(crate) recording: Recording,
     pub(crate) settings: &'a Settings,
-    pub(crate) waiting: HashMap<CommandId, Waiting>,
-    pub(crate) place: Place,
+    /// With the tab, frame or worker that has to answer.
+    waiting: HashMap<CommandId, (Option<SessionId>, Waiting)>,
+    pub(crate) targets: Targets,
     pub(crate) marks: Marks,
-    requests: Requests,
-    main_frame: Option<FrameId>,
-    /// The places where the app's own code runs, and where the page script runs.
-    app_contexts: HashSet<ContextId>,
-    recorder_contexts: HashSet<ContextId>,
+    pub(crate) checks: Checks,
+    pub(crate) requests: Requests,
+    pub(crate) start: Start,
 }
 
 /// Whether to go on.
@@ -64,50 +85,40 @@ pub(crate) enum Next {
 }
 
 impl<'a> Session<'a> {
-    pub(crate) fn start(
-        page: Page,
-        version: Version,
-        recording: Recording,
-        settings: &'a Settings,
-    ) -> Result<Self, SessionError> {
+    pub(crate) fn start(browser: Browser, recording: Recording, settings: &'a Settings) -> Result<Self, SessionError> {
+        let start = Instant::now();
         let mut session = Self {
-            page,
+            browser,
             recording,
             settings,
             waiting: HashMap::new(),
-            place: Place::Elsewhere,
+            targets: Targets::default(),
             marks: Marks::default(),
+            checks: Checks::default(),
             requests: Requests::default(),
-            main_frame: None,
-            app_contexts: HashSet::new(),
-            recorder_contexts: HashSet::new(),
+            start: Start::WaitsForTab { until: start.checked_add(START_TAKES_AT_MOST).unwrap_or(start) },
         };
-        let _ = session.add(
-            now(),
-            &Recorded::Started {
-                format: 1,
-                recorder: env!("CARGO_PKG_VERSION"),
-                browser: version.product,
-                address: Address::new(&settings.start.url, settings.app.data),
-                data: settings.app.data,
-            },
-        )?;
-        let opened = session.page.open(&settings.start.url)?;
-        session.wait_for(opened, Waiting::Open);
+        let asked = session.browser.send(None, &GetVersion {})?;
+        session.wait_for(asked, None, Waiting::Version);
         Ok(session)
     }
 
-    pub(crate) fn add(&mut self, at: Millis, event: &Recorded) -> io::Result<EventId> {
-        self.recording.add(at, event)
+    pub(crate) fn add(&mut self, at: Millis, source: Source, event: &Recorded) -> io::Result<EventId> {
+        self.recording.add(at, source, event)
     }
 
     pub(crate) fn problem(&mut self, because: String) -> Result<(), SessionError> {
-        let _ = self.add(now(), &Recorded::Problem { because })?;
+        let _ = self.add(now(), Source::default(), &Recorded::Problem { because })?;
         Ok(())
     }
 
-    pub(crate) fn wait_for(&mut self, id: CommandId, what: Waiting) {
-        let _ = self.waiting.insert(id, what);
+    pub(crate) fn wait_for(&mut self, id: CommandId, from: Option<SessionId>, what: Waiting) {
+        let _ = self.waiting.insert(id, (from, what));
+    }
+
+    pub(crate) fn take_waiting(&mut self, session: &SessionId) -> Vec<Waiting> {
+        let is_from = |(from, _): &(Option<SessionId>, Waiting)| from.as_ref() == Some(session);
+        self.waiting.extract_if(|_, waiting| is_from(waiting)).map(|(_, (_, waiting))| waiting).collect()
     }
 
     pub(crate) const fn data(&self) -> Data {
@@ -116,15 +127,38 @@ impl<'a> Session<'a> {
 
     /// When [`Session::on_deadline`] wants to be called.
     pub(crate) fn deadline(&self) -> Option<Instant> {
-        self.marks.deadline()
+        match self.start {
+            Start::WaitsForTab { until } | Start::SetsUp { until, .. } => Some(until),
+            Start::Done => self.marks.deadline(),
+        }
+    }
+
+    pub(crate) fn on_deadline(&mut self, reached: Instant) -> Result<(), SessionError> {
+        match self.start {
+            Start::WaitsForTab { until } | Start::SetsUp { until, .. } if until <= reached => Err(SessionError::Silent),
+            Start::WaitsForTab { .. } | Start::SetsUp { .. } => Ok(()),
+            Start::Done => self.on_mark_deadline(reached),
+        }
+    }
+
+    /// Chromium is gone. The recording says what is missing because of that.
+    pub(crate) fn finish(&mut self) -> Result<(), SessionError> {
+        if !matches!(self.start, Start::Done) {
+            return Err(SessionError::Closed);
+        }
+        self.drop_mark(Dropped::ChromiumClosed)?;
+        for (_, waiting) in std::mem::take(&mut self.waiting).into_values() {
+            self.on_lost(waiting)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn on_message(&mut self, message: Result<Message, PipeError>) -> Result<Next, SessionError> {
         match message {
-            Ok(Message::Event(event)) => return self.on_event(event),
+            Ok(Message::Event(session, event)) => return self.on_event(session, event),
             Ok(Message::Answer(id, answer)) => {
-                if let Some(waiting) = self.waiting.remove(&id) {
-                    self.on_answer(waiting, answer)?;
+                if let Some((from, waiting)) = self.waiting.remove(&id) {
+                    self.on_answer(from.as_ref(), waiting, answer)?;
                 }
             }
             Err(PipeError::Broken(error)) => return Err(PipeError::Broken(error).into()),
@@ -135,8 +169,22 @@ impl<'a> Session<'a> {
         Ok(Next::GoOn)
     }
 
-    fn on_answer(&mut self, waiting: Waiting, answer: Answer) -> Result<(), SessionError> {
+    fn on_answer(&mut self, from: Option<&SessionId>, waiting: Waiting, answer: Answer) -> Result<(), SessionError> {
         match waiting {
+            Waiting::Version => {
+                let started = Recorded::Started {
+                    format: 2,
+                    recorder: env!("CARGO_PKG_VERSION"),
+                    browser: answer.to::<GetVersion>()?.product,
+                    address: Address::new(&self.settings.start.url, self.data()),
+                    data: self.data(),
+                };
+                let _ = self.add(now(), Source::default(), &started)?;
+                let asked = self.browser.attach_to_all(None)?;
+                self.wait_for(asked, None, Waiting::SetUp);
+                Ok(())
+            }
+            Waiting::SetUp => self.on_set_up(from, answer),
             Waiting::Open => match answer.to::<Navigate<'_>>() {
                 Ok(opened) => {
                     opened.error_text.map_or(Ok(()), |error| self.problem(format!("page not opened: {error}")))
@@ -145,19 +193,27 @@ impl<'a> Session<'a> {
             },
             Waiting::Popup => match answer.to::<CallFunction<'_>>().map(|returned| returned.exception_details) {
                 Ok(None) => Ok(()),
-                Ok(Some(details)) => self.problem(format!("the popup failed: {}", describe(&details))),
-                Err(error) => self.problem(format!("the popup failed: {error}")),
+                Ok(Some(details)) => self.on_popup_failed(&describe(&details)),
+                Err(error) => self.on_popup_failed(&error.to_string()),
             },
-            Waiting::Body(request) => {
+            Waiting::Nothing => Ok(()),
+            Waiting::Body(request, source) => {
                 let body = match answer.to::<GetResponseBody<'_>>() {
-                    Ok(body) if body.body.len() > LONGEST_ANSWER => Body::LeftOut { because: LeftOut::TooLong },
+                    Ok(body) if body.body.len() > LONGEST_BODY => Body::LeftOut { because: LeftOut::TooLong },
                     Ok(body) if body.base64_encoded => Body::Base64 { text: body.body },
                     Ok(body) => Body::Text { text: body.body },
                     Err(error) => Body::Failed { because: error.to_string() },
                 };
-                let _ = self.add(now(), &Recorded::AnswerBody { request, body })?;
+                let _ = self.add(now(), source, &Recorded::AnswerBody { request, body })?;
                 Ok(())
             }
+            Waiting::Check(id) => self.on_checked(
+                id,
+                match answer.to::<AskPage<'_>>() {
+                    Ok(said) => Some(said.result.value),
+                    Err(_) => None,
+                },
+            ),
             Waiting::Part(mark, part) => {
                 let bytes = match part {
                     PartName::Screenshot => answer.to::<CaptureScreenshot<'_>>().map(|shot| shot.data.0),
@@ -167,12 +223,35 @@ impl<'a> Session<'a> {
                     }
                     PartName::Trace => return Ok(()), // comes in chunks
                 };
-                self.on_part(mark, part, bytes)
+                self.on_part(mark, part, bytes.map_err(|error| error.to_string()))
             }
             Waiting::TraceStart => self.check::<StartTracing<'_>>(answer),
             Waiting::TraceEnd => self.check::<EndTracing>(answer),
             Waiting::TraceClosed => self.check::<CloseStream<'_>>(answer),
             Waiting::TraceChunk => self.on_trace_chunk(answer.to::<ReadStream<'_>>()),
+        }
+    }
+
+    /// Whoever had to answer is gone.
+    pub(crate) fn on_lost(&mut self, waiting: Waiting) -> Result<(), SessionError> {
+        let because = "its page was closed first";
+        match waiting {
+            Waiting::Body(request, source) => {
+                let body = Body::Failed { because: because.to_owned() };
+                let _ = self.add(now(), source, &Recorded::AnswerBody { request, body })?;
+                Ok(())
+            }
+            Waiting::Check(id) => self.on_checked(id, None),
+            Waiting::Part(mark, part) => self.on_part(mark, part, Err(because.to_owned())),
+            Waiting::Version
+            | Waiting::SetUp
+            | Waiting::Open
+            | Waiting::Popup
+            | Waiting::Nothing
+            | Waiting::TraceStart
+            | Waiting::TraceEnd
+            | Waiting::TraceChunk
+            | Waiting::TraceClosed => Ok(()),
         }
     }
 
@@ -183,104 +262,150 @@ impl<'a> Session<'a> {
         }
     }
 
-    fn on_event(&mut self, event: Event) -> Result<Next, SessionError> {
+    fn on_event(&mut self, from: Option<SessionId>, event: Event) -> Result<Next, SessionError> {
         match event {
-            Event::PageMessage(message) if self.recorder_contexts.contains(&message.execution_context_id) => {
-                match FromPage::parse(&message.payload) {
-                    Ok(said) => self.on_page(said, &message.execution_context_id)?,
-                    Err(error) => self.problem(format!("the page script sent something unreadable: {error}"))?,
-                }
-            }
-            Event::PageMessage(_) => self.problem("a message came from outside the page script".to_owned())?,
-            Event::ContextCreated(created) => self.on_context(created.context),
-            Event::FrameNavigated(FrameNavigated { frame }) if frame.parent_id.is_none() => {
-                self.main_frame = Some(frame.id);
-                self.app_contexts.clear();
-                self.recorder_contexts.clear();
-                self.drop_mark(Dropped::PageWasLoadedAgain)?;
-                self.on_address(&format!("{}{}", frame.url, frame.url_fragment))?;
-            }
-            Event::NavigatedWithinDocument(moved) => {
-                if self.main_frame.as_ref() == Some(&moved.frame_id) {
-                    self.on_address(&moved.url)?;
-                }
-            }
-            Event::Console(called) => self.on_console(called)?,
-            Event::Exception(thrown) => self.on_exception(thrown.timestamp, thrown.exception_details)?,
-            Event::RequestSent(sent) => self.requests.sent(sent, &mut self.recording, self.settings)?,
-            Event::ResponseReceived(got) => self.requests.answered(&got, &mut self.recording)?,
-            Event::LoadingFinished(finished) => {
-                if let Some(request) = self.requests.finished(&finished, &mut self.recording, self.settings)? {
-                    let asked = self.page.send(&GetResponseBody { request_id: &finished.request_id })?;
-                    self.wait_for(asked, Waiting::Body(request));
-                }
-            }
-            Event::LoadingFailed(failed) => self.requests.failed(failed, &mut self.recording)?,
-            Event::ServerMessage(message) => self.requests.message(message, &mut self.recording, self.settings)?,
+            Event::Attached(attached) => self.on_attached(from.as_ref(), &attached)?,
+            Event::Detached(detached) => return self.on_detached(&detached.session_id),
             Event::TracingComplete(complete) => self.on_trace_complete(complete.stream)?,
-            Event::Detached(detached) if self.page.is(&detached.session_id) => return Ok(Next::Stop),
-            Event::FrameNavigated(_) | Event::Detached(_) => {}
+            Event::Inside(inside) => {
+                if let Some(session) = from {
+                    self.on_inside(&session, *inside)?;
+                }
+            }
         }
         Ok(Next::GoOn)
     }
 
-    fn on_page(&mut self, said: FromPage, from: &ContextId) -> Result<(), SessionError> {
-        match said {
-            FromPage::Inputs { inputs } if self.place == Place::Recorded => {
-                for TimedInput { at, input } in inputs {
-                    let _ = self.add(at, &Recorded::Input(input))?;
+    fn on_inside(&mut self, session: &SessionId, event: Inside) -> Result<(), SessionError> {
+        let app = &self.settings.start.origin;
+        let Some(target) = self.targets.get(session) else { return Ok(()) };
+        let source = target.source;
+        let mut to = To { session, source, recording: &mut self.recording, settings: self.settings };
+        match event {
+            Inside::PageMessage(message) => {
+                let script = PageScript { session: session.clone(), context: message.execution_context_id };
+                match (target.page_script(&script.context), FromPage::parse(&message.payload)) {
+                    (Some(place), Ok(said)) => self.on_page(said, source, place, script)?,
+                    (Some(_), Err(error)) => {
+                        self.problem(format!("the page script sent something unreadable: {error}"))?;
+                    }
+                    (None, _) => self.problem("a message came from outside the page script".to_owned())?,
                 }
             }
-            FromPage::Inputs { .. } => {}
-            FromPage::MarkAsked { at, secrets } => self.on_mark(at, secrets, from)?,
-            FromPage::Described { text } => self.on_described(text)?,
-            FromPage::Cancelled {} => self.drop_mark(Dropped::Cancelled)?,
+            Inside::ContextCreated(created) => target.add_context(created.context, app),
+            Inside::ContextDestroyed(gone) => target.remove_context(&gone.execution_context_id),
+            Inside::ContextsCleared(_) => target.clear_contexts(),
+            Inside::FrameNavigated(FrameNavigated { frame }) => {
+                if let Kind::Tab { main_frame, .. } = &mut target.kind
+                    && frame.parent_id.is_none()
+                {
+                    *main_frame = Some(frame.id);
+                    if self.marks.is_open_in(source.tab) {
+                        self.drop_mark(Dropped::PageWasLoadedAgain)?;
+                    }
+                    self.on_address(session, &format!("{}{}", frame.url, frame.url_fragment))?;
+                }
+            }
+            Inside::NavigatedWithinDocument(moved) => {
+                if matches!(&target.kind, Kind::Tab { main_frame, .. } if main_frame.as_ref() == Some(&moved.frame_id))
+                {
+                    self.on_address(session, &moved.url)?;
+                }
+            }
+            Inside::Console(called) => {
+                if target.is_app_code(&called.execution_context_id) {
+                    self.on_console(source, called)?;
+                }
+            }
+            Inside::Exception(thrown) => {
+                let context = thrown.exception_details.execution_context_id.as_ref();
+                if context.is_some_and(|id| target.page_script(id).is_some()) {
+                    self.problem(format!("the page script failed: {}", describe(&thrown.exception_details)))?;
+                } else if context.is_some_and(|id| target.is_app_code(id)) {
+                    self.on_exception(source, thrown.timestamp, thrown.exception_details)?;
+                }
+            }
+            Inside::RequestSent(sent) => {
+                let is_app = target.is_app_document(&sent.document_url, sent.frame_id.as_ref(), app);
+                if let Some(outgoing) = self.requests.sent(sent, is_app, &mut to)? {
+                    self.on_outgoing(outgoing)?;
+                }
+            }
+            Inside::ResponseReceived(got) => self.requests.answered(got, &mut to)?,
+            Inside::LoadingFinished(finished) => {
+                if let Some(request) = self.requests.finished(&finished, &mut to)? {
+                    let asked = GetResponseBody { request_id: &finished.request_id };
+                    let asked = self.browser.send(Some(session), &asked)?;
+                    self.wait_for(asked, Some(session.clone()), Waiting::Body(request, source));
+                }
+            }
+            Inside::LoadingFailed(failed) => self.requests.failed(failed, &mut to)?,
+            Inside::ServerMessage(message) => self.requests.message(message, &mut to)?,
+            Inside::SocketCreated(created) => self.requests.socket_created(created, &to),
+            Inside::SocketAsked(asked) => self.requests.socket_asked(asked, &mut to)?,
+            Inside::SocketAnswered(got) => self.requests.socket_answered(got, &mut to)?,
+            Inside::SocketSent(frame) => {
+                if let Some(outgoing) = self.requests.socket_sent(frame, &to) {
+                    self.on_outgoing(outgoing)?;
+                }
+            }
+            Inside::SocketGot(frame) => self.requests.socket_got(frame, &mut to)?,
+            Inside::SocketFailed(failed) => self.requests.socket_failed(failed, &mut to)?,
+            Inside::SocketClosed(closed) => self.requests.socket_closed(&closed, &mut to)?,
         }
         Ok(())
     }
 
-    fn on_context(&mut self, context: Context) {
-        if context.name == WORLD {
-            let _ = self.recorder_contexts.insert(context.id);
-        } else if Origin::of(&context.origin).as_ref() == Some(&self.settings.start.origin) {
-            let _ = self.app_contexts.insert(context.id);
+    fn on_page(
+        &mut self,
+        said: FromPage,
+        source: Source,
+        place: Place,
+        script: PageScript,
+    ) -> Result<(), SessionError> {
+        match said {
+            FromPage::Inputs { inputs } if place == Place::Recorded => {
+                for TimedInput { at, input } in inputs {
+                    let _ = self.add(at, source, &Recorded::Input(input))?;
+                }
+            }
+            FromPage::Inputs { .. } => {}
+            FromPage::MarkAsked { at, secrets } => self.on_mark(at, secrets, source, script)?,
+            FromPage::Described { text } => self.on_described(text)?,
+            FromPage::Cancelled {} => {
+                self.drop_mark(Dropped::Cancelled)?;
+                self.on_popup_closed()?;
+            }
+            FromPage::Closed {} => self.on_popup_closed()?,
         }
+        Ok(())
     }
 
-    fn on_address(&mut self, url: &str) -> Result<(), SessionError> {
-        let before = self.place;
-        if Origin::of(url).as_ref() == Some(&self.settings.start.origin) {
-            self.place = Place::Recorded;
+    fn on_address(&mut self, session: &SessionId, url: &str) -> Result<(), SessionError> {
+        let is_app = Origin::of_document(url).as_ref() == Some(&self.settings.start.origin);
+        let Some(Target { source, kind: Kind::Tab { place, .. }, .. }) = self.targets.get(session) else {
+            return Ok(());
+        };
+        let source = *source;
+        let before = std::mem::replace(place, if is_app { Place::Recorded } else { Place::Elsewhere });
+        if is_app {
             let address = Address::new(url, self.data());
-            let _ = self.add(now(), &Recorded::Address { address })?;
-        } else {
-            self.place = Place::Elsewhere;
-            if before == Place::Recorded {
-                let _ = self.add(now(), &Recorded::Left)?;
-            }
+            let _ = self.add(now(), source, &Recorded::Address { address })?;
+        } else if before == Place::Recorded {
+            let _ = self.add(now(), source, &Recorded::Left)?;
         }
         self.trace_only_the_app()
     }
 
-    fn on_console(&mut self, called: ConsoleCalled) -> Result<(), SessionError> {
-        if !self.app_contexts.contains(&called.execution_context_id) {
-            return Ok(());
-        }
+    fn on_console(&mut self, source: Source, called: ConsoleCalled) -> Result<(), SessionError> {
         let data = self.data();
         let arguments = called.args.into_iter().map(|argument| console_argument(argument, data)).collect();
         let stack = called.stack_trace.map(|trace| Stack::new(trace, data));
-        let _ = self.add(called.timestamp, &Recorded::Console { level: called.level, arguments, stack })?;
+        let _ = self.add(called.timestamp, source, &Recorded::Console { level: called.level, arguments, stack })?;
         Ok(())
     }
 
-    fn on_exception(&mut self, at: Millis, details: ExceptionDetails) -> Result<(), SessionError> {
-        let context = details.execution_context_id.as_ref();
-        if context.is_some_and(|id| self.recorder_contexts.contains(id)) {
-            return self.problem(format!("the page script failed: {}", describe(&details)));
-        }
-        if !context.is_some_and(|id| self.app_contexts.contains(id)) {
-            return Ok(());
-        }
+    fn on_exception(&mut self, source: Source, at: Millis, details: ExceptionDetails) -> Result<(), SessionError> {
         let data = self.data();
         let text = match data {
             Data::MadeUp => Words::Recorded { text: describe(&details) },
@@ -288,7 +413,7 @@ impl<'a> Session<'a> {
         };
         let stack = details.stack_trace.map(|trace| Stack::new(trace, data));
         let of = details.exception.and_then(|exception| exception.class_name);
-        let _ = self.add(at, &Recorded::Error { of, text, stack })?;
+        let _ = self.add(at, source, &Recorded::Error { of, text, stack })?;
         Ok(())
     }
 }

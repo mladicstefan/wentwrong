@@ -30,6 +30,9 @@ export const readMessage = (text: string): ToPage => {
   ) {
     return { kind, mark, place, words };
   }
+  if (kind === "popup-closed") {
+    return { kind };
+  }
   if (kind === "saved" && typeof folder === "string") {
     return { kind, folder };
   }
