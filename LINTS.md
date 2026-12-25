@@ -36,50 +36,7 @@ Oxlint 1.99.0 with `tsrs` 7.1.0, which gives it types. ESLint would do the same 
 
 Two rules of the categories are off. `prefer-readonly-parameter-types` can't be met with the browser's own types. `consistent-return` refuses a complete `switch`, and the compiler's `noImplicitReturns` covers it.
 
-**Proved on 25 December 2026:** 29 cases, one for each named rule or a compiler setting, were each reported, and a clean file passed. The HTML and network rules share one case per group.
-
-**A gap:** an `oxlint-disable` comment does work, and Oxlint has no switch against it. So the check also searches for `oxlint-disable`, `eslint-disable` and `@ts-` and fails on any.
-
-```json
-{
-  "plugins": ["eslint", "typescript", "unicorn", "oxc", "import", "promise"],
-  "categories": { "correctness": "error", "suspicious": "error", "pedantic": "error", "perf": "error" },
-  "options": { "typeAware": true, "typeCheck": true, "denyWarnings": true, "reportUnusedDisableDirectives": "error" },
-  "env": { "browser": true },
-  "rules": {
-    "typescript/no-explicit-any": "error",
-    "typescript/no-non-null-assertion": "error",
-    "typescript/consistent-type-assertions": ["error", { "assertionStyle": "never" }],
-    "typescript/ban-ts-comment": ["error", { "ts-expect-error": true }],
-    "typescript/switch-exhaustiveness-check": ["error", { "requireDefaultForNonUnion": true }],
-    "typescript/no-floating-promises": "error",
-    "typescript/no-misused-promises": "error",
-    "typescript/no-unsafe-argument": "error",
-    "typescript/no-unsafe-assignment": "error",
-    "typescript/no-unsafe-call": "error",
-    "typescript/no-unsafe-member-access": "error",
-    "typescript/no-unsafe-return": "error",
-    "typescript/use-unknown-in-catch-callback-variable": "error",
-    "typescript/only-throw-error": "error",
-    "eslint/eqeqeq": "error",
-    "eslint/no-eval": "error",
-    "eslint/no-console": "error",
-    "eslint/no-empty": "error",
-    "eslint/no-var": "error",
-    "eslint/no-param-reassign": "error",
-    "eslint/no-warning-comments": "error",
-    "import/no-cycle": "error",
-    "import/no-default-export": "error",
-    "eslint/max-lines": ["error", { "max": 500 }],
-    "eslint/max-lines-per-function": "off",
-    "eslint/no-inline-comments": "off",
-    "typescript/consistent-return": "off",
-    "typescript/prefer-readonly-parameter-types": "off",
-    "eslint/no-restricted-globals": ["error", "fetch", "XMLHttpRequest", "WebSocket", "localStorage", "sessionStorage"],
-    "eslint/no-restricted-properties": ["error", { "property": "innerHTML" }, { "property": "outerHTML" }, { "property": "insertAdjacentHTML" }]
-  }
-}
-```
+The rules are in [`.oxlintrc.json`](.oxlintrc.json).
 
 ## Rust
 The rules of [`msai-backend`](https://github.com/mladicstefan/msai-backend/blob/main/Cargo.toml) [M], word for word, with its `clippy.toml`, `deny.toml` and Rust 1.100.1. In short:
@@ -104,7 +61,17 @@ Different here:
 | A file has at most 500 lines | As in TypeScript | A |
 | Error messages say what happened ("session missing"), not what should be ("session must exist") | The reader learns the state. Read in review, because a search for words gives false alarms | A |
 
-These rules are proved by `scripts/rules.py` in `msai-backend`. **Not yet proved here:** step 0 brings that script over and adds a case for each change.
+## Own rules
+No linter has these. `scripts/rules.py` checks them.
+
+| Rule | Why |
+| :--- | :--- |
+| No comment that switches a rule off (`oxlint-disable`, `eslint-disable`, `@ts-`), and in Rust `#[expect]` only where the script lists it | Oxlint has no switch against such comments |
+| Text from outside is read only in the files that the script lists as the edge | **Parse, don't validate:** it becomes a type that can't hold a wrong value once, at the edge. The code behind it never checks again |
+| No type predicates (`x is Key`, `asserts x is Key`) | They only claim a type, and the compiler believes them. A parser builds and returns the value |
+
+## Proof
+`scripts/rules.py` runs every rule against code that breaks it, and fails if a rule stays silent, has no case, or refuses clean code. `scripts/check.sh` runs it with all other checks.
 
 ## Adding a rule
 A mistake that happens twice becomes a rule with a failing case, and its message says how to fix it ([`correct`](https://github.com/cursor/plugins/blob/3f7f415a493a0d5d42c8a178469f0146e8e7f6a1/pstack/skills/correct/SKILL.md), also Lauren Tan's). Only the owner removes or loosens one.

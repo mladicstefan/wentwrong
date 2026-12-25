@@ -1,0 +1,28 @@
+[graph]
+# The only system it runs on, so Windows-only crates do not count.
+targets = ["x86_64-unknown-linux-gnu"]
+all-features = true
+
+[advisories]
+yanked = "deny"
+unmaintained = "all"
+unsound = "all"
+
+[licenses]
+# Only licences that let us sell the program without publishing our source.
+allow = ["MIT", "Apache-2.0", "BSD-3-Clause", "Unicode-3.0", "ISC"]
+private = { ignore = true }
+unused-allowed-license = "allow"
+
+[bans]
+multiple-versions = "deny"
+multiple-versions-include-dev = true
+wildcards = "deny"
+deny = [
+    { crate = "anyhow", reason = "hides what went wrong, use thiserror" },
+    { crate = "eyre", reason = "hides what went wrong, use thiserror" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
