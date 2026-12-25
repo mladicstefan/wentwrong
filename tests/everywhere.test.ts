@@ -340,7 +340,8 @@ void test(
       window.open("/second", "", "noopener");
     });
     const second = await opened;
-    await second.waitForLoadState("load");
+    // Its first, empty page has loaded before, in a process that then ends.
+    await second.waitForURL("**/second");
     const devtools = await page.context().newCDPSession(second);
     void devtools.send("Page.crash").catch(String);
     const crashed = await until("the crash", async () => {

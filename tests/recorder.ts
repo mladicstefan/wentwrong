@@ -152,9 +152,11 @@ export const startRecorder = async (
     const log = files.find(({ name }) => name.endsWith("recording.jsonl"));
     return (log?.bytes.toString() ?? "").split("\n").filter((line) => line !== "");
   };
-  await until("the first input", async () =>
-    (await lines()).some((line) => line.includes(`"input":"size"`)) ? true : undefined,
-  );
+  await until("all that the app starts by itself", async () => {
+    const all = (await lines()).join("\n");
+    const own = ['"input":"size"', '"kind":"worker-started"', '"kind":"server-message"'];
+    return own.every((one) => all.includes(one)) ? true : undefined;
+  });
   return {
     page,
     devtools,
