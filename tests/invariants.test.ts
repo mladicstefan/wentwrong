@@ -183,7 +183,9 @@ void test(
       document.querySelector("dialog")?.showModal();
     });
     await page.locator("#inside").focus();
-    const seen = (): Promise<unknown> => page.evaluate("seen.length");
+    // Once the popup is gone, the focus and the mouse are really in the app again, and it may know that.
+    const isBack = "/^(selectionchange|(pointer|mouse)(over|enter)) /.test(name)";
+    const seen = (): Promise<unknown> => page.evaluate(`seen.filter((name) => !${isBack}).join()`);
     const seenBefore = await seen();
     const openAndType = async (): Promise<void> => {
       await page.keyboard.press("F9");

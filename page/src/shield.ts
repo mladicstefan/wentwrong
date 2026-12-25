@@ -33,9 +33,11 @@ export const makeShield = (onKey: (event: KeyboardEvent) => boolean): Shield => 
 
   const hidesKey = (event: KeyboardEvent): boolean => {
     const isNewPress = event.type === "keydown" && !event.repeat;
+    // Before `onKey`, because Escape lowers the shield and still belongs to the popup.
+    const wasUp = up;
     const isMine = onKey(event);
     const wasHeld = held.has(event.code);
-    if (up || isMine) {
+    if (wasUp || isMine) {
       if (event.type === "keydown") {
         held.add(event.code);
       }

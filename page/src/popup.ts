@@ -91,18 +91,19 @@ export const openPopup = (opened: Opened, closed: () => void): Popup => {
   text.setAttribute("aria-describedby", "hint");
 
   let state: "saved" | "saving" | "writing" = "writing";
-  const finish = (): void => {
+  // Not in the `close` event: it comes later, and F9 or a key for the app could come before it.
+  const close = (): void => {
+    dialog.close();
     if (state === "writing") {
       send({ kind: "cancelled" });
     }
     host.remove();
     closed();
   };
-  dialog.addEventListener("close", finish);
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     if (event.submitter === leave) {
-      dialog.close();
+      close();
     } else if (state === "writing" && text.value.trim() === "") {
       status.textContent = "Write what went wrong first.";
       text.focus();
@@ -122,14 +123,7 @@ export const openPopup = (opened: Opened, closed: () => void): Popup => {
     save: () => {
       form.requestSubmit(save);
     },
-    leave: () => {
-      // The app can take the popup out of its page. Then there is no dialog left to close.
-      if (host.isConnected) {
-        dialog.close();
-      } else {
-        finish();
-      }
-    },
+    leave: close,
     saved: (folder) => {
       state = "saved";
       question.hidden = true;

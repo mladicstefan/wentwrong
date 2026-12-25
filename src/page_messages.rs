@@ -124,16 +124,17 @@ pub(crate) struct TimedInput {
     pub(crate) input: Input,
 }
 
+/// Places keep their fractions. A replayed drag was a pixel off without them.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "input", rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) enum Input {
-    PointerMove { x: i32, y: i32 },
-    PointerDown { x: i32, y: i32, button: i8, pointer: Pointer, element: Element },
-    PointerUp { x: i32, y: i32, button: i8, pointer: Pointer, element: Element },
+    PointerMove { x: f64, y: f64 },
+    PointerDown { x: f64, y: f64, button: i8, pointer: Pointer, element: Element },
+    PointerUp { x: f64, y: f64, button: i8, pointer: Pointer, element: Element },
     PointerCancel { pointer: Pointer },
-    Wheel { x: i32, y: i32, right: i32, down: i32, held: Held },
-    Scroll { left: i32, top: i32, element: Element },
+    Wheel { x: f64, y: f64, right: f64, down: f64, held: Held },
+    Scroll { left: f64, top: f64, element: Element },
     KeyDown { key: Key, held: Held, element: Element },
     KeyUp { key: Key, element: Element },
     Paste { text: Words, element: Element },
@@ -264,7 +265,7 @@ mod tests {
             r#"{"kind":"described","text":" \n "}"#.to_owned(),
             r#"{"kind":"cancelled","more":1}"#.to_owned(),
             r#"{"kind":"unknown"}"#.to_owned(),
-            r#"{"kind":"inputs","inputs":[{"at":1,"input":{"input":"pointer-move","x":1.5,"y":1}}]}"#.to_owned(),
+            r#"{"kind":"inputs","inputs":[{"at":1,"input":{"input":"pointer-move","x":"1","y":1}}]}"#.to_owned(),
             String::new(),
         ] {
             let _ = FromPage::parse(&wrong).expect_err(&wrong);

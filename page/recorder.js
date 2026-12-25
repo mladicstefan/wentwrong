@@ -123,18 +123,18 @@ var recorder = (() => {
     dialog.setAttribute("aria-labelledby", "title");
     text.setAttribute("aria-describedby", "hint");
     let state = "writing";
-    const finish = () => {
+    const close = () => {
+      dialog.close();
       if (state === "writing") {
         send({ kind: "cancelled" });
       }
       host.remove();
       closed();
     };
-    dialog.addEventListener("close", finish);
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       if (event.submitter === leave) {
-        dialog.close();
+        close();
       } else if (state === "writing" && text.value.trim() === "") {
         status.textContent = "Write what went wrong first.";
         text.focus();
@@ -153,13 +153,7 @@ var recorder = (() => {
       save: () => {
         form.requestSubmit(save);
       },
-      leave: () => {
-        if (host.isConnected) {
-          dialog.close();
-        } else {
-          finish();
-        }
-      },
+      leave: close,
       saved: (folder) => {
         state = "saved";
         question.hidden = true;
@@ -336,8 +330,8 @@ var recorder = (() => {
   var heldOf = (event) => HELD.filter(([name]) => event.getModifierState(name)).map(([, held]) => held);
   var pointerOf = (event) => event.pointerType === "touch" || event.pointerType === "pen" ? event.pointerType : "mouse";
   var placeOf = (event) => ({
-    x: Math.round(event.clientX),
-    y: Math.round(event.clientY)
+    x: event.clientX,
+    y: event.clientY
   });
   var keyOf = (event, target, settings) => {
     const { key, code } = event;
@@ -398,7 +392,7 @@ var recorder = (() => {
       }
     });
     listen("wheel", (event, at) => {
-      const [right, down] = [Math.round(event.deltaX), Math.round(event.deltaY)];
+      const [right, down] = [event.deltaX, event.deltaY];
       note(at, {
         input: "wheel",
         ...placeOf(event),
@@ -412,7 +406,7 @@ var recorder = (() => {
       if (isSecret(target)) {
         return;
       }
-      const [left, top] = [Math.round(target.scrollLeft), Math.round(target.scrollTop)];
+      const [left, top] = [target.scrollLeft, target.scrollTop];
       note(at, {
         input: "scroll",
         left,
@@ -473,9 +467,10 @@ var recorder = (() => {
     let isPressedInApp = false;
     const hidesKey = (event) => {
       const isNewPress = event.type === "keydown" && !event.repeat;
+      const wasUp = up;
       const isMine = onKey2(event);
       const wasHeld = held.has(event.code);
-      if (up || isMine) {
+      if (wasUp || isMine) {
         if (event.type === "keydown") {
           held.add(event.code);
         }

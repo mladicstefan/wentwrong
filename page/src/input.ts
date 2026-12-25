@@ -54,8 +54,8 @@ const pointerOf = (event: PointerEvent): Pointer =>
   event.pointerType === "touch" || event.pointerType === "pen" ? event.pointerType : "mouse";
 
 const placeOf = (event: MouseEvent): { x: number; y: number } => ({
-  x: Math.round(event.clientX),
-  y: Math.round(event.clientY),
+  x: event.clientX,
+  y: event.clientY,
 });
 
 /** `undefined`: nothing to note, because it would tell more about a secret. */
@@ -136,7 +136,7 @@ export const recordInput = (settings: PageSettings): void => {
     }
   });
   listen("wheel", (event, at) => {
-    const [right, down] = [Math.round(event.deltaX), Math.round(event.deltaY)];
+    const [right, down] = [event.deltaX, event.deltaY];
     note(at, {
       input: "wheel",
       ...placeOf(event),
@@ -151,7 +151,7 @@ export const recordInput = (settings: PageSettings): void => {
     if (isSecret(target)) {
       return;
     }
-    const [left, top] = [Math.round(target.scrollLeft), Math.round(target.scrollTop)];
+    const [left, top] = [target.scrollLeft, target.scrollTop];
     note(at, {
       input: "scroll",
       left,
