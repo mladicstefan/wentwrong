@@ -1,13 +1,17 @@
 //! Takes logins, tokens and cookies out of headers, addresses and what the app sends.
-//! What the user typed in a secret field is found by its value instead, see `outgoing.rs`.
+//! What the user typed in a secret field is found by its value instead, see `privacy.rs`.
 
 use crate::address::{Address, Data};
 use crate::chromium::RawHeaders;
 use crate::page_messages::Words;
 use crate::pipe::Json;
+use crate::privacy::{Privacy, decode};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-const LEFT_OUT: &str = "[left out]";
+pub(crate) const LEFT_OUT: &str = "[left out]";
+/// A text can hold JSON, which holds a form, and so on. Nothing honest goes deeper.
+const DEEPEST: u8 = 64;
 
 /// A name with one of these in it can belong to a login. Compared without case, `-` and `_`.
 const CREDENTIALS: [&str; 22] = [
@@ -34,6 +38,11 @@ const CREDENTIALS: [&str; 22] = [
     "cvc",
     "cvv",
 ];
+
+/// These belong to a login only as a whole name, or as its last word, and only with a text or a number as value.
+const SHORT_CREDENTIALS: [&str; 7] = ["pass", "pin", "refresh", "session", "sid", "sig", "signature"];
+/// These are a login only in an address.
+const IN_ADDRESSES: [&str; 2] = ["code", "key"];
 
 /// The headers whose value can't be a login. Of all others only the name is kept.
 const HARMLESS_HEADERS: [&str; 46] = [
@@ -86,18 +95,33 @@ const HARMLESS_HEADERS: [&str; 46] = [
 ];
 const ADDRESS_HEADERS: [&str; 3] = ["content-location", "location", "referer"];
 
-fn is_credential(name: &str) -> bool {
-    let plain: String = name.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase();
-    plain == "auth" || plain.ends_with("otp") || CREDENTIALS.iter().any(|word| plain.contains(word))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Name {
+    Credential,
+    /// Its value decides.
+    MaybeCredential,
+    Other,
 }
 
-pub(crate) fn clean_headers(headers: RawHeaders, data: Data) -> BTreeMap<String, Words> {
+fn kind_of(name: &str) -> Name {
+    let plain: String = name.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase();
+    let last = name.rsplit(|c: char| !c.is_ascii_alphanumeric()).find(|word| !word.is_empty()).unwrap_or_default();
+    if plain == "auth" || plain.ends_with("otp") || CREDENTIALS.iter().any(|word| plain.contains(word)) {
+        Name::Credential
+    } else if SHORT_CREDENTIALS.contains(&last.to_ascii_lowercase().as_str()) {
+        Name::MaybeCredential
+    } else {
+        Name::Other
+    }
+}
+
+pub(crate) fn clean_headers(headers: RawHeaders, privacy: &Privacy) -> BTreeMap<String, Words> {
     let clean = |(name, value): (String, String)| {
         let name = name.to_ascii_lowercase();
-        let value = if data == Data::MadeUp && HARMLESS_HEADERS.contains(&name.as_str()) {
-            Words::Recorded { text: value }
-        } else if data == Data::MadeUp && ADDRESS_HEADERS.contains(&name.as_str()) {
-            Words::Recorded { text: Address::new(&value, data).into_text() }
+        let value = if privacy.data() == Data::MadeUp && ADDRESS_HEADERS.contains(&name.as_str()) {
+            Words::Recorded { text: Address::new(&value, privacy).into_text() }
+        } else if HARMLESS_HEADERS.contains(&name.as_str()) {
+            privacy.words(value)
         } else {
             Words::LeftOut {}
         };
@@ -106,55 +130,123 @@ pub(crate) fn clean_headers(headers: RawHeaders, data: Data) -> BTreeMap<String,
     headers.into_iter().map(clean).collect()
 }
 
+/// An address without the values that belong to a login.
+pub(crate) fn clean_address(text: &str) -> String {
+    clean_fields(text, &IN_ADDRESSES, DEEPEST)
+}
+
 /// `a=1&token=2`, as in a form or behind the `?` of an address.
-pub(crate) fn clean_fields(text: &str) -> String {
-    let clean = |field: &str| {
+fn clean_fields(text: &str, also: &[&str], deeper: u8) -> String {
+    let clean_field = |field: &str| {
         let end = field.strip_suffix(['&', '?', '#']).map_or(field.len(), str::len);
         let (field, separator) = field.split_at_checked(end).unwrap_or((field, ""));
-        match field.split_once('=') {
-            Some((name, _)) if is_credential(name) => format!("{name}={LEFT_OUT}{separator}"),
-            _ => format!("{field}{separator}"),
+        let (name, value) = field.split_once('=').unwrap_or(("", field));
+        let plain_name = from_form(name);
+        let is_login = kind_of(&plain_name) != Name::Other || also.contains(&plain_name.to_ascii_lowercase().as_str());
+        let plain = from_form(value);
+        let is_clean = !is_login && matches!(clean(&plain, deeper), Some(Cow::Borrowed(_)));
+        match (is_clean, name) {
+            (true, _) => format!("{field}{separator}"),
+            (false, "") => format!("{LEFT_OUT}{separator}"),
+            (false, _) => format!("{name}={LEFT_OUT}{separator}"),
         }
     };
-    text.split_inclusive(['&', '?', '#']).map(clean).collect()
+    text.split_inclusive(['&', '?', '#']).map(clean_field).collect()
 }
 
 /// What the app sent, without the values that belong to a login. `None` if they can't be told apart from the rest.
 pub(crate) fn clean_body(text: &str) -> Option<String> {
-    if let Some(clean) = clean_json(text) {
-        return Some(clean);
-    }
-    let mut names = text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
-    if !names.any(is_credential) {
-        return Some(text.to_owned());
-    }
-    let is_form = !text.contains(|c: char| c.is_whitespace() || c == '"') && text.contains('=');
-    is_form.then(|| clean_fields(text))
+    clean(text, DEEPEST).map(Cow::into_owned)
 }
 
-/// `None` if it isn't an object or a list. Everything but the values of a login stays as it was written.
-fn clean_json(text: &str) -> Option<String> {
+/// Borrowed if there was nothing to take out.
+fn clean(text: &str, deeper: u8) -> Option<Cow<'_, str>> {
+    let deeper = deeper.checked_sub(1)?;
     match Json::parse(text) {
         Json::Object(fields) => {
-            let clean = |(name, value): (String, &str)| {
-                let value = if is_credential(&name) { quoted(LEFT_OUT) } else { clean_value(value) };
-                format!("{}:{value}", quoted(&name))
+            let clean_one = |(name, value): &(String, &str)| {
+                let is_text_or_number = value.starts_with(|c: char| c == '"' || c == '-' || c.is_ascii_digit());
+                match kind_of(name) {
+                    Name::Credential => Some(quoted(LEFT_OUT)),
+                    Name::MaybeCredential if is_text_or_number => Some(quoted(LEFT_OUT)),
+                    Name::MaybeCredential | Name::Other => clean_value(value, deeper),
+                }
             };
-            Some(format!("{{{}}}", fields.into_iter().map(clean).collect::<Vec<_>>().join(",")))
+            let cleaned: Vec<Option<String>> = fields.iter().map(clean_one).collect();
+            if cleaned.iter().all(Option::is_none) {
+                return Some(Cow::Borrowed(text));
+            }
+            let write = |((name, before), clean): ((String, &str), Option<String>)| {
+                format!("{}:{}", quoted(&name), clean.as_deref().unwrap_or(before))
+            };
+            let fields: Vec<String> = fields.into_iter().zip(cleaned).map(write).collect();
+            Some(Cow::Owned(format!("{{{}}}", fields.join(","))))
         }
-        Json::List(items) => Some(format!("[{}]", items.into_iter().map(clean_value).collect::<Vec<_>>().join(","))),
-        Json::Text(_) | Json::Other => None,
+        Json::List(items) => {
+            let cleaned: Vec<Option<String>> = items.iter().map(|item| clean_value(item, deeper)).collect();
+            if cleaned.iter().all(Option::is_none) {
+                return Some(Cow::Borrowed(text));
+            }
+            let write = |(before, clean): (&str, Option<String>)| clean.unwrap_or_else(|| before.to_owned());
+            let items: Vec<String> = items.into_iter().zip(cleaned).map(write).collect();
+            Some(Cow::Owned(format!("[{}]", items.join(","))))
+        }
+        Json::Text(_) | Json::Other => {
+            let is_form = text.contains('=') && !text.contains(|c: char| c.is_whitespace() || c == '"' || c == '<');
+            if is_form {
+                let clean = clean_fields(text, &[], deeper);
+                return Some(if clean == text { Cow::Borrowed(text) } else { Cow::Owned(clean) });
+            }
+            (!names_a_login(text)).then_some(Cow::Borrowed(text))
+        }
     }
 }
 
-fn clean_value(value: &str) -> String {
-    // A text can hold JSON again.
-    let clean = match Json::parse(value) {
-        Json::Text(inner) => clean_json(&inner).map(|clean| quoted(&clean)),
-        Json::Object(_) | Json::List(_) => clean_json(value),
+/// One value inside JSON. `None` if there was nothing to take out.
+fn clean_value(value: &str, deeper: u8) -> Option<String> {
+    let left_out = || quoted(LEFT_OUT);
+    match Json::parse(value) {
+        // A text can hold JSON or a form again.
+        Json::Text(inner) => match clean(&inner, deeper) {
+            Some(Cow::Borrowed(_)) => None,
+            Some(Cow::Owned(clean)) => Some(quoted(&clean)),
+            None => Some(left_out()),
+        },
+        Json::Object(_) | Json::List(_) => match clean(value, deeper) {
+            Some(Cow::Borrowed(_)) => None,
+            Some(Cow::Owned(clean)) => Some(clean),
+            None => Some(left_out()),
+        },
         Json::Other => None,
-    };
-    clean.unwrap_or_else(|| value.to_owned())
+    }
+}
+
+/// Whether a value for a login stands somewhere in a text of any other kind, such as `password: 1`, XML or a form with files.
+fn names_a_login(text: &str) -> bool {
+    let is_name = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    let mut before = "";
+    let mut rest = text;
+    while let Some(start) = rest.find(is_name) {
+        let (gap, from_word) = rest.split_at_checked(start).unwrap_or_default();
+        let end = from_word.find(|c| !is_name(c)).unwrap_or(from_word.len());
+        let (word, after) = from_word.split_at_checked(end).unwrap_or_default();
+        if kind_of(word) != Name::Other {
+            let is_field = before.eq_ignore_ascii_case("name") && gap.trim().trim_matches(['"', '\'', '\\']) == "=";
+            let next = after.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | ']'));
+            if is_field || gap.ends_with(['<', ':']) || next.starts_with([':', '=', '>']) {
+                return true;
+            }
+        }
+        before = word;
+        rest = after;
+    }
+    false
+}
+
+/// Without `%41` and `+`.
+fn from_form(text: &str) -> String {
+    let plain = decode(text.replace('+', " ").as_bytes());
+    String::from_utf8_lossy(&plain).into_owned()
 }
 
 fn quoted(text: &str) -> String {
@@ -163,9 +255,10 @@ fn quoted(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{clean_body, clean_fields, clean_headers};
+    use super::{clean_address, clean_body, clean_headers};
     use crate::address::Data;
     use crate::page_messages::Words;
+    use crate::privacy::Privacy;
 
     #[test]
     fn no_value_of_a_login_is_left_in_what_the_app_sends() {
@@ -177,6 +270,12 @@ mod tests {
             r#"{"inner":"{\"clientSecret\":\"GONE\",\"n\":\"KEPT\"}"}"#,
             r#" [ {"otp":123456,"n":"KEPT"} ] "#.replace("123456", "\"GONE\"").as_str(),
             "user=KEPT&user%5Bpassword%5D=GONE&csrf-token=GONE",
+            r#"{"pin":"GONE","user":{"pass":"GONE"},"n":"KEPT"}"#,
+            r#"{"query":"mutation { login(password: \"GONE\") }","n":"KEPT"}"#,
+            r#"{"body":"user=me&password=GONE","n":"KEPT"}"#,
+            "n=KEPT&data=%7B%22password%22%3A%22GONE%22%7D",
+            "n=KEPT&data=%7B%22a%22%3A%22password%3DGONE%22%7D",
+            "n=KEPT&next=%2Flogin%3Ftoken%3DGONE",
         ] {
             let clean = clean_body(text).unwrap();
             assert!(!clean.contains("GONE") && clean.contains("KEPT"), "{clean}");
@@ -187,6 +286,11 @@ mod tests {
             r#"42["login",{"password":"GONE"}]"#,
             r#"{"password":"GONE""#,
             "password: GONE",
+            "n=1\npassword=GONE",
+            "<login><password>GONE</password></login>",
+            "<login password='GONE'/>",
+            "<a:Password Type='text'>GONE</a:Password>",
+            "{\"n\":1}\n{\"password\":\"GONE\"}",
         ] {
             assert_eq!(clean_body(text), None, "{text}");
         }
@@ -199,11 +303,23 @@ mod tests {
             "[]",
             "a=1&b=%20",
             "plain text",
+            "the password of a token",
+            r#"{ "session": {"id": 1}, "refresh": true, "text": "a=b, c" }"#,
+            "a=%7B%20%22b%22%3A%201%7D",
             "",
         ] {
             assert_eq!(clean_body(text).as_deref(), Some(text));
         }
-        assert_eq!(clean_fields("/jobs?id=7&token=GONE#at=3"), "/jobs?id=7&token=[left out]#at=3");
+        assert_eq!(clean_address("/jobs?id=7&code=GONE#at=3"), "/jobs?id=7&code=[left out]#at=3");
+    }
+
+    #[test]
+    fn a_text_that_goes_too_deep_is_left_out() {
+        let deep = |depth| format!("{}1{}", "[".repeat(depth), "]".repeat(depth));
+        assert_eq!(clean_body(&deep(20)), Some(deep(20)));
+        for depth in [100, 10_000] {
+            assert!(clean_body(&deep(depth)).is_none_or(|clean| clean.contains("left out")), "{depth}");
+        }
     }
 
     #[test]
@@ -215,8 +331,10 @@ mod tests {
             let kept = ("Content-Type".to_owned(), "KEPT".to_owned());
             gone.into_iter().chain([referer, kept]).collect()
         };
-        let made_up = format!("{:?}", clean_headers(headers(), Data::MadeUp));
+        let made_up = format!("{:?}", clean_headers(headers(), &Privacy::new(Data::MadeUp)));
         assert!(!made_up.contains("GONE") && made_up.contains("KEPT") && made_up.contains("x-api-key"), "{made_up}");
-        assert!(clean_headers(headers(), Data::MayBeReal).values().all(|value| *value == Words::LeftOut {}));
+        assert!(
+            clean_headers(headers(), &Privacy::new(Data::MayBeReal)).values().all(|value| *value == Words::LeftOut {})
+        );
     }
 }

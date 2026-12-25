@@ -18,16 +18,37 @@ export const scriptIn = (frame: Element): Window["recorder"] =>
     ? frame.contentWindow?.recorder
     : undefined;
 
+/** The pages of the app around this frame, from the inside out. */
+export const pagesAround = (): Window[] => {
+  const pages: Window[] = [];
+  let view: Window = globalThis.window;
+  while (view.frameElement !== null) {
+    view = view.parent;
+    pages.push(view);
+  }
+  return pages;
+};
+
 /** The page script at the top of the tab, or `undefined` if the app doesn't own the whole way up. */
 export const scriptAtTop = (): Window["recorder"] => {
-  let view: Window = globalThis.window;
-  while (view.parent !== view) {
-    if (view.frameElement === null) {
-      return undefined;
-    }
-    view = view.parent;
+  const view = pagesAround().at(-1) ?? globalThis.window;
+  return view.parent === view ? view.recorder : undefined;
+};
+
+/** What has the focus in this page, also inside open components. */
+export const innermostFocus = (): Element | null => {
+  let element = document.activeElement;
+  while (element?.shadowRoot?.activeElement) {
+    element = element.shadowRoot.activeElement;
   }
-  return view.recorder;
+  return element;
+};
+
+/** Scrolls nothing. */
+export const focusOn = (element: Element | null): void => {
+  if (element instanceof HTMLElement || element instanceof SVGElement) {
+    element.focus({ preventScroll: true });
+  }
 };
 
 const pixels = (length: string): number => Number(length.replace("px", ""));

@@ -3,6 +3,7 @@
 
 use crate::address::Origin;
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
 /// What the page script needs to know before it starts.
 #[derive(Debug, Serialize)]
@@ -91,6 +92,13 @@ pub(crate) enum FromPage {
         text: Description,
     },
     Cancelled {},
+    /// Something was typed in a secret field of any page. It is only kept in memory.
+    SecretTyped {
+        field: FieldNumber,
+        text: TypedText,
+    },
+    /// The same in a field that no script can read.
+    SecretUnseen {},
     /// The popup is gone, after its words were sent.
     Closed {},
 }
@@ -98,6 +106,24 @@ pub(crate) enum FromPage {
 impl FromPage {
     pub(crate) fn parse(text: &str) -> Result<Self, serde_json::Error> {
         serde_json::from_str(text)
+    }
+}
+
+/// Each page script counts the secret fields it has seen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(transparent)]
+pub(crate) struct FieldNumber(pub(crate) u32);
+
+/// Something typed in a secret field. It can't be written anywhere: not as JSON, and a debug text doesn't show it.
+#[derive(PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(transparent)]
+pub(crate) struct TypedText(pub(crate) String);
+
+impl fmt::Debug for TypedText {
+    fn fmt(&self, to: &mut fmt::Formatter<'_>) -> fmt::Result {
+        to.write_str("TypedText")
     }
 }
 
@@ -227,6 +253,7 @@ pub(crate) struct Element {
     role: String,
     name: Words,
     /// Its place in the page, as a CSS selector. ` >>> ` goes into a frame or a component.
+    /// It begins with `?` inside a frame whose own page can't be seen.
     path: String,
     /// `None` for a secret field, because some grow with their text.
     bounds: Option<Bounds>,
@@ -261,6 +288,8 @@ mod tests {
             Millis::decl(&config),
             Secrets::decl(&config),
             Description::decl(&config),
+            FieldNumber::decl(&config),
+            TypedText::decl(&config),
             Words::decl(&config),
             Bounds::decl(&config),
             Element::decl(&config),

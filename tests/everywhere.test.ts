@@ -11,8 +11,9 @@ import {
   until,
   untilShown,
 } from "./recorder.ts";
-import type { Page } from "playwright-core";
+import type { Frame, Page } from "playwright-core";
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
 import { startApp } from "./app.ts";
 import { test } from "node:test";
@@ -29,9 +30,16 @@ void test(
     await page.locator("form [name=password]").pressSequentially("Secret-form");
     await page.locator("#submit").click();
     await until("the new page", async () =>
-      (await lines()).some((line) => line.includes('/form","of":"Document"')) ? true : undefined,
+      (await lines()).filter((line) => line.includes('"input":"size"')).length === 2
+        ? true
+        : undefined,
+    );
+    // Chromium throws keys away until it has drawn a new page.
+    await page.evaluate(
+      "new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))",
     );
     await mark(recorder, "MY-DESCRIPTION");
+    assert.ok(!kindsOf(await lines()).includes("crashed"), "a worker that ends has not crashed");
     const secret = "Secret &1";
     const spelled = [secret, encodeURIComponent(secret), "Secret+%261", btoa(secret), "Code-9x"];
     assert.deepEqual(await findOnDisk(recorder, [...spelled, "Secret-form", "GONE-"]), []);
@@ -45,8 +53,41 @@ void test(
   }),
 );
 
+void test(
+  "never saves a login that was typed in another frame or on an earlier page",
+  record(MADE_UP, async (recorder, { url }) => {
+    const { page, lines } = recorder;
+    await addFrame(page, `${url.replace("127.0.0.1", "localhost")}/ELSEWHERE`);
+    const strange = page.locator("iframe").contentFrame();
+    await strange.locator("#password").pressSequentially("strange-Secret");
+    await page.locator("#code").pressSequentially("replaced-Secret");
+    await page.locator("#code").fill("code-Secret");
+    await page.locator("#hidden-field").focus();
+    await page.keyboard.press("Tab");
+    await page.keyboard.type("unseen-Secret!");
+    await page.keyboard.press("Backspace");
+    await page.goto(`${url}/next`);
+    const secrets = ["strange", "replaced", "code", "unseen"].map((name) => `${name}-Secret`);
+    await page.evaluate(`{
+      const secrets = ${JSON.stringify(secrets)};
+      for (const body of [...secrets, "SENT-TEXT"])
+        fetch("/data?" + encodeURIComponent(body), { method: "POST", body, referrer: "/" + body });
+      console.log(secrets.join());
+      history.pushState(null, "", "/" + secrets[0]);
+    }`);
+    const since = await until("all that was sent", async () => {
+      const all = await lines();
+      return all.filter((line) => line.includes('"answer-body"')).length === 5 ? all : undefined;
+    });
+    assert.deepEqual(await findOnDisk(recorder, secrets), []);
+    const bodies = since.filter((line) => line.includes('"request-body"'));
+    assert.equal(bodies.filter((line) => line.includes("holds-secret")).length, 4);
+    assert.equal(bodies.filter((line) => line.includes("SENT-TEXT")).length, 1);
+  }),
+);
+
 /** Puts another page inside this one, away from its corner. */
-const addFrame = (page: Page, address: string): Promise<void> =>
+const addFrame = (page: Page | Frame, address: string): Promise<void> =>
   page.evaluate(async (src) => {
     const frame = document.createElement("iframe");
     frame.src = src;
@@ -108,6 +149,119 @@ void test(
     await frame.locator("#code").pressSequentially("123456");
     await mark(recorder, "With a code in the frame");
     assert.match((await lines()).join("\n"), /"because":"password-on-screen"/u);
+  }),
+);
+
+void test(
+  "keeps F9 from every page around a frame, and gives the frame its keys back",
+  record(MADE_UP, async ({ page, lines, screen }, { url }) => {
+    await addFrame(page, "/outer");
+    const [, outer] = page.frames();
+    assert.ok(outer);
+    await addFrame(outer, "/inner");
+    const inner = page.frames()[2];
+    assert.ok(inner);
+    const field = inner.locator("#note");
+    await field.click();
+    const box = await field.boundingBox();
+    assert.ok(box);
+    await page.mouse.move(box.x + 30, box.y + 10);
+    const isThere = (line: string): boolean => {
+      const { x, y } = /"pointer-move","x":(?<x>[\d.]+),"y":(?<y>[\d.]+)/u.exec(line)?.groups ?? {};
+      return Math.abs(Number(x) - box.x - 30) <= 1 && Math.abs(Number(y) - box.y - 10) <= 1;
+    };
+    await until("the move at its place in the tab", async () =>
+      (await lines()).some((line) => isThere(line)) ? true : undefined,
+    );
+
+    const seen = (): Promise<unknown[]> =>
+      Promise.all(
+        [page, outer, inner].map((frame) =>
+          frame.evaluate("seen.filter((name) => /^(key|blur|focus)/.test(name)).join()"),
+        ),
+      );
+    const seenBefore = await seen();
+    await page.keyboard.press("F9");
+    await untilShown(screen, "What went wrong?");
+    await page.keyboard.press("Escape");
+    await untilShown(screen, "Orders");
+    await sleep(200);
+    assert.deepEqual(await seen(), seenBefore);
+    await page.keyboard.type("back");
+    assert.equal(await field.inputValue(), "back");
+
+    // Nobody can see what a page with another address shows, however deep it is.
+    await addFrame(outer, `${url.replace("127.0.0.1", "localhost")}/ELSEWHERE`);
+    await page.keyboard.press("F9");
+    await untilShown(screen, "What went wrong?");
+    await page.keyboard.type("x");
+    await page.keyboard.press("Control+Enter");
+    await untilShown(screen, "saved");
+    assert.match((await lines()).join("\n"), /"screenshot":\{"is":"left-out","because":"frame-on/u);
+  }),
+);
+
+void test(
+  "goes on after the app has replaced its whole page",
+  record(MADE_UP, async (recorder) => {
+    const { page, lines } = recorder;
+    await page.evaluate(`{
+      document.open();
+      document.write("<title>Orders</title><input id=note><input id=password type=password>");
+      document.close();
+    }`);
+    await until("the new page to be heard", async () => {
+      await page.locator("#note").press("a");
+      return typedText(await lines()) === "" ? undefined : true;
+    });
+    const already = typedText(await lines()).length;
+    await page.locator("#note").pressSequentially("once");
+    await page.locator("#password").pressSequentially("Secret-new");
+    await page.evaluate('fetch("/data", { method: "POST", body: "Secret-new" }).then(String)');
+    await mark(recorder, "MY-DESCRIPTION");
+    assert.equal(typedText(await lines()).slice(already), "once");
+    assert.deepEqual(await findOnDisk(recorder, ["Secret-new"]), []);
+  }),
+);
+
+void test(
+  "says what it lost when a page crashes, and loses nothing when the window is closed",
+  record(MADE_UP, async ({ page, lines, process }) => {
+    const opened = page.context().waitForEvent("page");
+    await page.evaluate(() => {
+      // In a process of its own.
+      window.open("/second", "", "noopener");
+    });
+    const second = await opened;
+    await second.waitForLoadState("load");
+    const devtools = await page.context().newCDPSession(second);
+    void devtools.send("Page.crash").catch(String);
+    const crashed = await until("the crash", async () => {
+      const all = await lines();
+      return all.some((line) => line.includes('"kind":"crashed"')) ? all : undefined;
+    });
+    assert.match(crashed.join("\n"), /"tab":2,"event":\{"kind":"request-failed",[^}]*crashed/u);
+
+    await second.close();
+    const ended = once(process, "exit");
+    await page.evaluate(
+      'for (let i = 0; i < 30; i += 1) fetch("/data", { method: "POST", body: "x".repeat(1e6) })',
+    );
+    await page.close();
+    await ended;
+    const all = await lines();
+    const saved = all.filter((line) => line.includes('"request-body"') && line.includes("xxx"));
+    assert.equal(saved.length, 30);
+    // Each request has an end, or the reason why it has none.
+    const requests = all.filter((line) => line.includes('"kind":"request","method":"POST"'));
+    for (const request of requests) {
+      const id = /^\{"id":(?<id>\d+)/u.exec(request)?.groups?.["id"];
+      const end = new RegExp(`"kind":"(?:answer-body|request-failed)","request":${id},`, "u");
+      assert.ok(
+        all.some((line) => end.test(line)),
+        request,
+      );
+    }
   }),
 );
 

@@ -4,8 +4,12 @@ import type { FromPage, PageSettings, ToPage } from "./generated.ts";
 /** Chromium puts this function only where the page script runs, so the app can't call it. */
 declare const sendToRecorder: (text: string) => void;
 
+/** Half of a character can't be read by the program. */
+const whole = (_: string, value: unknown): unknown =>
+  typeof value === "string" ? value.toWellFormed() : value;
+
 export const send = (message: FromPage): void => {
-  sendToRecorder(JSON.stringify(message));
+  sendToRecorder(JSON.stringify(message, whole));
 };
 
 export const readSettings = (text: string): PageSettings => {

@@ -27,6 +27,7 @@ event-1/               what was saved when F9 was pressed for the first time
 | :--- | :--- |
 | `started` | Address, browser and whether the data is made up. `format` is 2 |
 | `tab-opened`, `tab-closed`, `worker-started`, `worker-ended` | A worker with its kind and address |
+| `crashed` | The page itself crashed. Its tab is still open |
 | `address`, `left` | The page went to another address of the app, or left the app. Outside it nothing is recorded |
 | `input` | `pointer-move`, `pointer-down`, `pointer-up`, `pointer-cancel`, `wheel`, `scroll`, `key-down`, `key-up`, `paste` or `size`, with the control's id, role, name, `path` and `bounds` |
 | `console`, `error` | With the call stack. `started_by` leads across `await`, timers and events to what began it |
@@ -41,28 +42,33 @@ event-1/               what was saved when F9 was pressed for the first time
 `src/log.rs` and `src/page_messages.rs` define all of it.
 
 ## Places
-`x`, `y` and `bounds` count in CSS pixels from the top left corner of the tab, also inside a frame. In a `path`, ` >>> ` goes into a frame or a component. The page's scroll position is in the last `scroll` line of `html`.
+`x`, `y` and `bounds` count in CSS pixels from the top left corner of the tab, also inside a frame. Inside a frame of the app that sits in a page with another address, they count from the corner of that frame, and `path` begins with `? >>> `. In a `path`, ` >>> ` goes into a frame or a component. The page's scroll position is in the last `scroll` line of `html`.
 
 ## Logins
 A login is never saved, also not with `data = "made-up"`:
 - **Headers:** only those known to be harmless keep their value, such as `content-type`. Of all others, such as `authorization` and `cookie`, only the name is saved.
-- **By value:** before a request body or a WebSocket message is saved, every open page of the app is asked whether it holds something typed in a password, code or card field. If it does, or if a page can't answer, the whole body is left out and the line says why. The password itself never leaves the page.
-- **By name:** in JSON, forms and addresses, the value of every name such as `password`, `token` or `secret` becomes `[left out]`.
+- **By value:** what is typed in a password, code or card field of any page or frame is kept in the program's memory, never on the disk. A request body, WebSocket message, console text or error text that holds it is left out as a whole, and an address keeps only its server. It is also found as JSON, in an address or form, in base64, with spaces or dashes in it, and as a code typed in one field for each digit.
+- **By name:** in JSON, forms and addresses, the value of every name such as `password`, `token` or `secret` becomes `[left out]`. Where nobody can tell where such a value ends, the whole body is left out.
 
 ## Replay without the server
 A replay needs the same answers as in the recording. The app's own files (HTML, scripts, styles) come from the app as it is now, because that is what gets fixed. The data comes from the recording: `answer-body` for requests by the app's code (up to 5 MB each), and `server-message` for streams that stay open. Building the replay is step 2.
 
 ## Limits
-- With `data = "made-up"`, what the app itself writes into its console and what its server answers is saved as it is. If a password or token is in there, it is in the recording. The trace holds whole addresses.
-- What the app sends is left out if it is a file, not text, or longer than 5 MB. A password that the app changes before sending, for example by hashing it, is not recognised.
+- With `data = "made-up"`, what the server answers and what the page shows is saved as it is. If a password or token is in there, it is in the recording. The console is saved without typed passwords, but a token in it stays.
+- The trace holds whole addresses, and the time of every key press. So it tells how many keys a password has.
+- What the app sends is left out if it is a file, not text, or longer than 5 MB. A password that the app changes before sending, for example by hashing it, is not recognised. Neither is one shorter than 3 characters.
+- A name such as `key` or `code` is taken for a login only in an address.
 - `cookie` is missing among the headers of a normal request, because Chromium adds it later.
-- After something was typed in a field that no script can see (a closed component), nothing that the app sends is saved until that page is loaded again.
+- What is typed in a closed component counts as secret, because no script can see the field in it. While it is on the screen there is no screenshot. If you correct it in a way that can't be followed, such as with the arrow keys, no request body is saved from then on. One or two characters added in its middle after a click are not noticed.
 - Without that setting there are no answers, so there is no replay without the server.
 - A field for a card or a code is recognised by its type, its `autocomplete`, its name or its id. One that says nothing about itself is recorded like any other.
 - A password field is missed if it sits in a closed shadow tree inside a plain element that takes the focus itself.
 - `accessibility.json` shows a password as dots, one for each character.
-- Frames and tabs with another address are not recorded. While such a frame is on the screen, there is no screenshot and no `accessibility.json`. The trace covers all of Chromium, so it can name their addresses.
+- Frames and tabs with another address are not recorded. While such a frame is on the screen, there is no screenshot and no `accessibility.json`, unless it is inside a closed component, where nothing sees it. The trace covers all of Chromium, so it can name their addresses.
+- `page.html` has the app's frames, but not those inside a component or in `<object>`.
+- A key held down while F9 is pressed in a frame: the frame never hears that it was released.
 - Positions are wrong inside a frame that the app rotates or scales.
 - A new tab can miss "Show password" if the app switches the field while the page is still loading and the field says nothing about itself.
-- WebRTC and WebTransport are not recorded.
-- An app that replaces its whole page with `document.open()` also removes the recorder, until the page is loaded again.
+- WebRTC, WebTransport, audio worklets and workers made from a `data:` address are not recorded.
+- If Chromium is ended from outside, what it had not yet passed on is lost. The recording then lists the requests without an answer.
+- An app that replaces its whole page with `document.open()` is recorded on, but it can notice the popup from then on.

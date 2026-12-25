@@ -1,6 +1,6 @@
 // The popup where the user says what went wrong. It lives in the page, but the app can't see into it.
 import type { MarkNumber, Place, WordsAre } from "./generated.ts";
-import { isFrame } from "./frames.ts";
+import { focusOn, innermostFocus, isFrame } from "./frames.ts";
 import { send } from "./messages.ts";
 
 const STYLE = `
@@ -138,8 +138,8 @@ export const openPopup = (opened: Opened, closed: () => void): Popup => {
   const close = (): void => {
     dialog.close();
     // Chromium gives the focus back to an element of this page, but not to a frame.
-    if (focused instanceof HTMLElement && isFrame(focused)) {
-      focused.focus({ preventScroll: true });
+    if (focused !== null && isFrame(focused)) {
+      focusOn(focused);
     }
     send({ kind: state === "writing" ? "cancelled" : "closed" });
     host.remove();
@@ -159,7 +159,7 @@ export const openPopup = (opened: Opened, closed: () => void): Popup => {
       send({ kind: "described", text: text.value });
     }
   });
-  const focused = document.activeElement;
+  const focused = innermostFocus();
   root.append(dialog);
   document.documentElement.append(host);
   dialog.showModal();

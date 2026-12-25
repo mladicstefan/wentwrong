@@ -5,7 +5,7 @@ use crate::chromium::{Attached, DetachFrom, Navigate, RunIfWaiting, SessionId};
 use crate::log::{Dropped, Recorded, Source, now};
 use crate::page::Runs;
 use crate::pipe::{Answer, PipeError};
-use crate::session::{Next, Session, SessionError, Start, Waiting};
+use crate::session::{Session, SessionError, Start, Waiting};
 use crate::targets::Kind;
 
 impl Session<'_> {
@@ -21,12 +21,12 @@ impl Session<'_> {
                 Runs::Page
             }
             ("iframe", Some(parent)) => {
-                let _ = self.targets.add_frame(session.clone(), parent);
+                let _ = self.targets.add_frame(session.clone(), inside.cloned(), parent);
                 Runs::Page
             }
             ("worker", Some(_)) | ("shared_worker" | "service_worker", None) if is_app => {
-                let source = self.targets.add_worker(session.clone(), parent.unwrap_or_default());
-                let address = Address::new(&info.url, self.data());
+                let source = self.targets.add_worker(session.clone(), inside.cloned(), parent.unwrap_or_default());
+                let address = Address::new(&info.url, &self.privacy);
                 let _ = self.add(now(), source, &Recorded::WorkerStarted { of: info.kind.clone(), address })?;
                 Runs::Worker
             }
@@ -68,29 +68,50 @@ impl Session<'_> {
         Ok(())
     }
 
-    pub(crate) fn on_detached(&mut self, session: &SessionId) -> Result<Next, SessionError> {
-        let Some(target) = self.targets.close(session) else { return Ok(Next::GoOn) };
+    pub(crate) fn on_detached(&mut self, session: &SessionId) -> Result<(), SessionError> {
+        let Some(target) = self.targets.close(session) else { return Ok(()) };
+        self.end_everything_in(session, "its page was closed first")?;
         let source: Source = target.source;
         match target.kind {
             Kind::Tab { .. } => {
                 let _ = self.add(now(), source, &Recorded::TabClosed)?;
-                if !self.targets.has_tabs() {
-                    return Ok(Next::Stop);
-                }
                 if self.marks.is_open_in(source.tab) {
                     self.drop_mark(Dropped::TabClosed)?;
                 }
                 self.trace_only_the_app()?;
+                if !self.targets.has_tabs() {
+                    self.browser.close();
+                }
             }
             Kind::Worker => {
                 let _ = self.add(now(), source, &Recorded::WorkerEnded)?;
             }
             Kind::Frame => {}
         }
-        self.requests.forget(session);
-        for waiting in self.take_waiting(session) {
-            self.on_lost(waiting)?;
+        Ok(())
+    }
+
+    pub(crate) fn on_crashed(&mut self, session: &SessionId) -> Result<(), SessionError> {
+        let Some(target) = self.targets.get(session) else { return Ok(()) };
+        if matches!(target.kind, Kind::Worker) {
+            // Chromium says this of a worker that simply ends.
+            return Ok(());
         }
-        Ok(Next::GoOn)
+        let source = target.source;
+        target.clear_contexts();
+        self.end_everything_in(session, "its page crashed first")?;
+        let _ = self.add(now(), source, &Recorded::Crashed)?;
+        if self.marks.is_open_in(source.tab) {
+            self.drop_mark(Dropped::PageCrashed)?;
+        }
+        Ok(())
+    }
+
+    /// Nothing more comes from there, so the recording says what is missing.
+    fn end_everything_in(&mut self, session: &SessionId, because: &str) -> Result<(), SessionError> {
+        for waiting in self.take_waiting(session) {
+            self.on_lost(waiting, because)?;
+        }
+        Ok(self.requests.end(Some(session), because, &mut self.recording)?)
     }
 }

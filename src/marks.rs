@@ -30,6 +30,7 @@ pub(crate) struct Marks {
     open: Option<Mark>,
     /// The frame where F9 was pressed. It keeps keys from the app until the popup is gone.
     asked_in: Option<PageScript>,
+    popup_in: Option<PageScript>,
     trace: Trace,
 }
 
@@ -75,6 +76,11 @@ impl Marks {
         self.open.as_ref().is_some_and(|mark| mark.source.tab == tab)
     }
 
+    /// Whether the popup was opened by this page script. Its last words can come after its mark is done.
+    pub(crate) fn is_popup_in(&self, script: &PageScript) -> bool {
+        self.popup_in.as_ref() == Some(script)
+    }
+
     pub(crate) fn deadline(&self) -> Option<Instant> {
         let mark = self.open.as_ref()?;
         let evidence = (mark.parts.len() < PartName::ALL.len()).then_some(mark.evidence_until);
@@ -106,6 +112,7 @@ impl Session<'_> {
             self.problem("F9 was pressed in a tab without a page for the popup".to_owned())?;
             return self.tell_closed(&asked_in);
         };
+        self.marks.popup_in = Some(top.clone());
         self.marks.asked_in = Some(asked_in).filter(|asked_in| *asked_in != top);
         self.marks.last = self.marks.last.saturating_add(1);
         let number = MarkNumber(self.marks.last);
@@ -210,8 +217,15 @@ impl Session<'_> {
         let Some(mark) = self.marks.open.take() else { return Ok(()) };
         let _ = self.add(now(), mark.source, &Recorded::Evidence { mark: mark.number, parts: mark.parts })?;
         self.recording.settle()?;
+        self.tell_saved(&mark.top)
+    }
+
+    /// The page can be gone by now.
+    fn tell_saved(&mut self, top: &PageScript) -> Result<(), SessionError> {
         let folder = self.recording.folder().display().to_string();
-        self.tell_popup(&mark.top, &ToPage::Saved { folder })
+        let told = self.browser.tell(top, &ToPage::Saved { folder })?;
+        self.wait_for(told, Some(top.session.clone()), Waiting::Nothing);
+        Ok(())
     }
 
     fn tell_popup(&mut self, top: &PageScript, message: &ToPage) -> Result<(), SessionError> {
@@ -236,8 +250,9 @@ impl Session<'_> {
         self.on_popup_closed()
     }
 
-    pub(crate) fn on_described(&mut self, text: Description) -> Result<(), SessionError> {
-        let Some(mark) = self.marks.open.as_mut().filter(|mark| mark.popup == Popup::Open) else {
+    pub(crate) fn on_described(&mut self, text: Description, script: &PageScript) -> Result<(), SessionError> {
+        let is_from_popup = |mark: &&mut Mark| mark.popup == Popup::Open && mark.top == *script;
+        let Some(mark) = self.marks.open.as_mut().filter(is_from_popup) else {
             return self.problem("a description came without a mark".to_owned());
         };
         mark.popup = Popup::Sent;
@@ -262,13 +277,14 @@ impl Session<'_> {
                 Dropped::Cancelled | Dropped::PressedAgain => "F9 was pressed again before it was saved",
                 Dropped::PageWasLoadedAgain => "the page was loaded again before it was saved",
                 Dropped::TabClosed => "the tab was closed before it was saved",
+                Dropped::PageCrashed => "the page crashed before it was saved",
                 Dropped::ChromiumClosed => "Chromium was closed before it was saved",
             };
             for part in PartName::ALL {
                 let _ = mark.parts.entry(part).or_insert_with(|| Part::Failed { because: lost.to_owned() });
             }
             let _ = self.add(now(), mark.source, &Recorded::Evidence { mark: mark.number, parts: mark.parts })?;
-            return Ok(());
+            return self.tell_saved(&mark.top);
         }
         self.recording.delete_parts(mark.number)?;
         let _ = self.add(now(), mark.source, &Recorded::MarkDropped { mark: mark.number, because })?;

@@ -2,16 +2,16 @@
 
 use crate::address::{Address, Data, Origin};
 use crate::chromium::{
-    AskPage, CallFunction, CaptureScreenshot, CloseStream, Command, ConsoleCalled, EndTracing, Event, ExceptionDetails,
-    FrameNavigated, GetAccessibilityTree, GetResponseBody, GetVersion, Inside, Navigate, ReadPage, ReadStream,
-    RemoteObject, SessionId, StartTracing,
+    CallFunction, CaptureScreenshot, CloseStream, Command, ConsoleCalled, DocumentOpened, EndTracing, Event,
+    ExceptionDetails, FrameNavigated, GetAccessibilityTree, GetResponseBody, GetVersion, Inside, Navigate, ReadPage,
+    ReadStream, RemoteObject, SessionId, StartTracing,
 };
 use crate::log::{Argument, Body, Dropped, EventId, LeftOut, PartName, Recorded, Recording, Source, Stack, now};
 use crate::marks::Marks;
-use crate::outgoing::{CheckId, Checks};
 use crate::page::Browser;
 use crate::page_messages::{FromPage, MarkNumber, Millis, Place, TimedInput, Words};
 use crate::pipe::{Answer, CommandId, Message, PipeError};
+use crate::privacy::Privacy;
 use crate::requests::{Requests, To};
 use crate::settings::Settings;
 use crate::targets::{Kind, PageScript, Target, Targets};
@@ -48,7 +48,6 @@ pub(crate) enum Waiting {
     /// Something that may come too late, such as a word to a tab that has just closed.
     Nothing,
     Body(EventId, Source),
-    Check(CheckId),
     Part(MarkNumber, PartName),
     TraceStart,
     TraceEnd,
@@ -72,16 +71,9 @@ pub(crate) struct Session<'a> {
     waiting: HashMap<CommandId, (Option<SessionId>, Waiting)>,
     pub(crate) targets: Targets,
     pub(crate) marks: Marks,
-    pub(crate) checks: Checks,
     pub(crate) requests: Requests,
+    pub(crate) privacy: Privacy,
     pub(crate) start: Start,
-}
-
-/// Whether to go on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Next {
-    GoOn,
-    Stop,
 }
 
 impl<'a> Session<'a> {
@@ -94,8 +86,8 @@ impl<'a> Session<'a> {
             waiting: HashMap::new(),
             targets: Targets::default(),
             marks: Marks::default(),
-            checks: Checks::default(),
             requests: Requests::default(),
+            privacy: Privacy::new(settings.app.data),
             start: Start::WaitsForTab { until: start.checked_add(START_TAKES_AT_MOST).unwrap_or(start) },
         };
         let asked = session.browser.send(None, &GetVersion {})?;
@@ -122,7 +114,7 @@ impl<'a> Session<'a> {
     }
 
     pub(crate) const fn data(&self) -> Data {
-        self.settings.app.data
+        self.privacy.data()
     }
 
     /// When [`Session::on_deadline`] wants to be called.
@@ -147,15 +139,16 @@ impl<'a> Session<'a> {
             return Err(SessionError::Closed);
         }
         self.drop_mark(Dropped::ChromiumClosed)?;
+        let because = "Chromium was closed first";
         for (_, waiting) in std::mem::take(&mut self.waiting).into_values() {
-            self.on_lost(waiting)?;
+            self.on_lost(waiting, because)?;
         }
-        Ok(())
+        Ok(self.requests.end(None, because, &mut self.recording)?)
     }
 
-    pub(crate) fn on_message(&mut self, message: Result<Message, PipeError>) -> Result<Next, SessionError> {
+    pub(crate) fn on_message(&mut self, message: Result<Message, PipeError>) -> Result<(), SessionError> {
         match message {
-            Ok(Message::Event(session, event)) => return self.on_event(session, event),
+            Ok(Message::Event(session, event)) => self.on_event(session, event)?,
             Ok(Message::Answer(id, answer)) => {
                 if let Some((from, waiting)) = self.waiting.remove(&id) {
                     self.on_answer(from.as_ref(), waiting, answer)?;
@@ -166,7 +159,7 @@ impl<'a> Session<'a> {
                 self.problem(error.to_string())?;
             }
         }
-        Ok(Next::GoOn)
+        Ok(())
     }
 
     fn on_answer(&mut self, from: Option<&SessionId>, waiting: Waiting, answer: Answer) -> Result<(), SessionError> {
@@ -176,7 +169,7 @@ impl<'a> Session<'a> {
                     format: 2,
                     recorder: env!("CARGO_PKG_VERSION"),
                     browser: answer.to::<GetVersion>()?.product,
-                    address: Address::new(&self.settings.start.url, self.data()),
+                    address: Address::new(&self.settings.start.url, &self.privacy),
                     data: self.data(),
                 };
                 let _ = self.add(now(), Source::default(), &started)?;
@@ -193,7 +186,7 @@ impl<'a> Session<'a> {
             },
             Waiting::Popup => match answer.to::<CallFunction<'_>>().map(|returned| returned.exception_details) {
                 Ok(None) => Ok(()),
-                Ok(Some(details)) => self.on_popup_failed(&describe(&details)),
+                Ok(Some(details)) => self.on_popup_failed(&self.own_failure(&details)),
                 Err(error) => self.on_popup_failed(&error.to_string()),
             },
             Waiting::Nothing => Ok(()),
@@ -207,13 +200,6 @@ impl<'a> Session<'a> {
                 let _ = self.add(now(), source, &Recorded::AnswerBody { request, body })?;
                 Ok(())
             }
-            Waiting::Check(id) => self.on_checked(
-                id,
-                match answer.to::<AskPage<'_>>() {
-                    Ok(said) => Some(said.result.value),
-                    Err(_) => None,
-                },
-            ),
             Waiting::Part(mark, part) => {
                 let bytes = match part {
                     PartName::Screenshot => answer.to::<CaptureScreenshot<'_>>().map(|shot| shot.data.0),
@@ -233,15 +219,13 @@ impl<'a> Session<'a> {
     }
 
     /// Whoever had to answer is gone.
-    pub(crate) fn on_lost(&mut self, waiting: Waiting) -> Result<(), SessionError> {
-        let because = "its page was closed first";
+    pub(crate) fn on_lost(&mut self, waiting: Waiting, because: &str) -> Result<(), SessionError> {
         match waiting {
             Waiting::Body(request, source) => {
                 let body = Body::Failed { because: because.to_owned() };
                 let _ = self.add(now(), source, &Recorded::AnswerBody { request, body })?;
                 Ok(())
             }
-            Waiting::Check(id) => self.on_checked(id, None),
             Waiting::Part(mark, part) => self.on_part(mark, part, Err(because.to_owned())),
             Waiting::Version
             | Waiting::SetUp
@@ -262,10 +246,10 @@ impl<'a> Session<'a> {
         }
     }
 
-    fn on_event(&mut self, from: Option<SessionId>, event: Event) -> Result<Next, SessionError> {
+    fn on_event(&mut self, from: Option<SessionId>, event: Event) -> Result<(), SessionError> {
         match event {
             Event::Attached(attached) => self.on_attached(from.as_ref(), &attached)?,
-            Event::Detached(detached) => return self.on_detached(&detached.session_id),
+            Event::Detached(detached) => self.on_detached(&detached.session_id)?,
             Event::TracingComplete(complete) => self.on_trace_complete(complete.stream)?,
             Event::Inside(inside) => {
                 if let Some(session) = from {
@@ -273,14 +257,21 @@ impl<'a> Session<'a> {
                 }
             }
         }
-        Ok(Next::GoOn)
+        Ok(())
     }
 
     fn on_inside(&mut self, session: &SessionId, event: Inside) -> Result<(), SessionError> {
         let app = &self.settings.start.origin;
         let Some(target) = self.targets.get(session) else { return Ok(()) };
         let source = target.source;
-        let mut to = To { session, source, recording: &mut self.recording, settings: self.settings };
+        let mut to = To {
+            session,
+            parent: target.parent.as_ref(),
+            source,
+            recording: &mut self.recording,
+            privacy: &self.privacy,
+            settings: self.settings,
+        };
         match event {
             Inside::PageMessage(message) => {
                 let script = PageScript { session: session.clone(), context: message.execution_context_id };
@@ -295,6 +286,14 @@ impl<'a> Session<'a> {
             Inside::ContextCreated(created) => target.add_context(created.context, app),
             Inside::ContextDestroyed(gone) => target.remove_context(&gone.execution_context_id),
             Inside::ContextsCleared(_) => target.clear_contexts(),
+            Inside::Crashed(_) => self.on_crashed(session)?,
+            Inside::DocumentOpened(DocumentOpened { frame }) => {
+                if let Some(context) = target.page_script_in(&frame.id) {
+                    let script = PageScript { session: session.clone(), context };
+                    let restarted = self.browser.restart(&script)?;
+                    self.wait_for(restarted, Some(script.session), Waiting::Nothing);
+                }
+            }
             Inside::FrameNavigated(FrameNavigated { frame }) => {
                 if let Kind::Tab { main_frame, .. } = &mut target.kind
                     && frame.parent_id.is_none()
@@ -320,16 +319,14 @@ impl<'a> Session<'a> {
             Inside::Exception(thrown) => {
                 let context = thrown.exception_details.execution_context_id.as_ref();
                 if context.is_some_and(|id| target.page_script(id).is_some()) {
-                    self.problem(format!("the page script failed: {}", describe(&thrown.exception_details)))?;
+                    self.problem(format!("the page script failed: {}", self.own_failure(&thrown.exception_details)))?;
                 } else if context.is_some_and(|id| target.is_app_code(id)) {
                     self.on_exception(source, thrown.timestamp, thrown.exception_details)?;
                 }
             }
             Inside::RequestSent(sent) => {
                 let is_app = target.is_app_document(&sent.document_url, sent.frame_id.as_ref(), app);
-                if let Some(outgoing) = self.requests.sent(sent, is_app, &mut to)? {
-                    self.on_outgoing(outgoing)?;
-                }
+                self.requests.sent(sent, is_app, &mut to)?;
             }
             Inside::ResponseReceived(got) => self.requests.answered(got, &mut to)?,
             Inside::LoadingFinished(finished) => {
@@ -344,11 +341,7 @@ impl<'a> Session<'a> {
             Inside::SocketCreated(created) => self.requests.socket_created(created, &to),
             Inside::SocketAsked(asked) => self.requests.socket_asked(asked, &mut to)?,
             Inside::SocketAnswered(got) => self.requests.socket_answered(got, &mut to)?,
-            Inside::SocketSent(frame) => {
-                if let Some(outgoing) = self.requests.socket_sent(frame, &to) {
-                    self.on_outgoing(outgoing)?;
-                }
-            }
+            Inside::SocketSent(frame) => self.requests.socket_sent(frame, &mut to)?,
             Inside::SocketGot(frame) => self.requests.socket_got(frame, &mut to)?,
             Inside::SocketFailed(failed) => self.requests.socket_failed(failed, &mut to)?,
             Inside::SocketClosed(closed) => self.requests.socket_closed(&closed, &mut to)?,
@@ -369,14 +362,16 @@ impl<'a> Session<'a> {
                     let _ = self.add(at, source, &Recorded::Input(input))?;
                 }
             }
-            FromPage::Inputs { .. } => {}
             FromPage::MarkAsked { at, secrets } => self.on_mark(at, secrets, source, script)?,
-            FromPage::Described { text } => self.on_described(text)?,
-            FromPage::Cancelled {} => {
+            FromPage::Described { text } => self.on_described(text, &script)?,
+            FromPage::Cancelled {} if self.marks.is_popup_in(&script) => {
                 self.drop_mark(Dropped::Cancelled)?;
                 self.on_popup_closed()?;
             }
-            FromPage::Closed {} => self.on_popup_closed()?,
+            FromPage::Closed {} if self.marks.is_popup_in(&script) => self.on_popup_closed()?,
+            FromPage::Inputs { .. } | FromPage::Cancelled {} | FromPage::Closed {} => {}
+            FromPage::SecretTyped { field, text } => self.privacy.on_typed(script, field, text),
+            FromPage::SecretUnseen {} => self.privacy.on_unseen(),
         }
         Ok(())
     }
@@ -389,7 +384,7 @@ impl<'a> Session<'a> {
         let source = *source;
         let before = std::mem::replace(place, if is_app { Place::Recorded } else { Place::Elsewhere });
         if is_app {
-            let address = Address::new(url, self.data());
+            let address = Address::new(url, &self.privacy);
             let _ = self.add(now(), source, &Recorded::Address { address })?;
         } else if before == Place::Recorded {
             let _ = self.add(now(), source, &Recorded::Left)?;
@@ -398,23 +393,29 @@ impl<'a> Session<'a> {
     }
 
     fn on_console(&mut self, source: Source, called: ConsoleCalled) -> Result<(), SessionError> {
-        let data = self.data();
-        let arguments = called.args.into_iter().map(|argument| console_argument(argument, data)).collect();
-        let stack = called.stack_trace.map(|trace| Stack::new(trace, data));
+        let privacy = &self.privacy;
+        let arguments = called.args.into_iter().map(|argument| console_argument(argument, privacy)).collect();
+        let stack = called.stack_trace.map(|trace| Stack::new(trace, privacy));
         let _ = self.add(called.timestamp, source, &Recorded::Console { level: called.level, arguments, stack })?;
         Ok(())
     }
 
     fn on_exception(&mut self, source: Source, at: Millis, details: ExceptionDetails) -> Result<(), SessionError> {
-        let data = self.data();
-        let text = match data {
-            Data::MadeUp => Words::Recorded { text: describe(&details) },
-            Data::MayBeReal => Words::LeftOut {},
-        };
-        let stack = details.stack_trace.map(|trace| Stack::new(trace, data));
+        let text = self.privacy.words(describe(&details));
+        let stack = details.stack_trace.map(|trace| Stack::new(trace, &self.privacy));
         let of = details.exception.and_then(|exception| exception.class_name);
         let _ = self.add(at, source, &Recorded::Error { of, text, stack })?;
         Ok(())
+    }
+
+    /// An error of the recorder itself. Its text can hold something from the page.
+    fn own_failure(&self, details: &ExceptionDetails) -> String {
+        match self.privacy.words(describe(details)) {
+            Words::Recorded { text } => text,
+            Words::LeftOut {} => {
+                details.exception.as_ref().and_then(|thrown| thrown.class_name.clone()).unwrap_or_default()
+            }
+        }
     }
 }
 
@@ -426,10 +427,11 @@ fn describe(details: &ExceptionDetails) -> String {
     thrown.map_or_else(|| details.text.clone(), |thrown| format!("{}: {thrown}", details.text))
 }
 
-fn console_argument(argument: RemoteObject, data: Data) -> Argument {
-    match (data, argument.value.or(argument.preview), argument.description) {
-        (Data::MayBeReal, ..) => Argument::LeftOut,
-        (Data::MadeUp, Some(value), _) => Argument::Recorded { value },
-        (Data::MadeUp, None, text) => Argument::Described { text: text.unwrap_or_else(|| "undefined".to_owned()) },
+fn console_argument(argument: RemoteObject, privacy: &Privacy) -> Argument {
+    let text = argument.description.unwrap_or_else(|| "undefined".to_owned());
+    match (privacy.data(), argument.value.or(argument.preview)) {
+        (Data::MadeUp, Some(value)) if !privacy.holds_secret(value.get()) => Argument::Recorded { value },
+        (Data::MadeUp, None) if !privacy.holds_secret(&text) => Argument::Described { text },
+        (Data::MadeUp | Data::MayBeReal, _) => Argument::LeftOut,
     }
 }

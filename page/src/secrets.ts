@@ -1,7 +1,8 @@
 // Which fields hold a password, one-time code or card number. When in doubt, a field is secret.
 
-import { isFrame, scriptIn } from "./frames.ts";
+import { innermostFocus, isFrame, scriptIn } from "./frames.ts";
 import type { Secrets } from "./generated.ts";
+import { send } from "./messages.ts";
 
 const SECRET_AUTOCOMPLETE =
   /(?:^|\s)(?:cc-\S+|current-password|new-password|one-time-code)(?:\s|$)/iu;
@@ -12,8 +13,12 @@ const SECRET_NAME = /passw|pwd|card.?num|cvc|cvv|one.?time.?code|(?:^|[^a-z])otp
 /** Fields that once were for a password. "Show password" turns them into plain text fields. */
 const wasPassword = new WeakSet<Element>();
 
+// By name, not by class: an element that the app moved here from a frame has the classes of that frame.
 const isPassword = (element: Element): boolean =>
-  element instanceof HTMLInputElement && element.type === "password";
+  element.localName === "input" && element.getAttribute("type")?.toLowerCase() === "password";
+
+const nameOf = (element: Element): string =>
+  `${element.getAttribute("name") ?? ""} ${element.getAttribute("id") ?? ""}`;
 
 export const isSecret = (element: Element): boolean => {
   if (isPassword(element)) {
@@ -22,31 +27,80 @@ export const isSecret = (element: Element): boolean => {
   return (
     wasPassword.has(element) ||
     SECRET_AUTOCOMPLETE.test(element.getAttribute("autocomplete") ?? "") ||
-    (element instanceof HTMLInputElement && SECRET_NAME.test(`${element.name} ${element.id}`))
+    (element.localName === "input" && SECRET_NAME.test(nameOf(element)))
   );
 };
 
-/** The last text of each secret field. An app often empties the field before it sends what was in it. */
-const typed = new Map<Element, string>();
-/** Something was typed where the page script can't see it, so nobody can look for it later. */
-let isTypedUnseen = false;
+/** `undefined` for an element that isn't a field. */
+const valueOf = (element: Element): string | undefined =>
+  "value" in element && typeof element.value === "string" ? element.value : undefined;
 
-export const noteUnseen = (): void => {
-  isTypedUnseen = true;
+const numbers = new WeakMap<Element, number>();
+let lastNumber = 0;
+
+/** The program keeps the text in memory, and compares with it what the app sends. */
+const tell = (field: number, text: string): void => {
+  send({ kind: "secret-typed", field, text });
 };
 
-const remember = (element: Element): void => {
-  if (
-    (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) &&
-    element.value !== "" &&
-    isSecret(element)
-  ) {
-    typed.set(element, element.value);
+const tellValue = (field: Element, text: string): void => {
+  let number = numbers.get(field);
+  if (number === undefined) {
+    lastNumber += 1;
+    number = lastNumber;
+    numbers.set(field, number);
+  }
+  tell(number, text);
+};
+
+/** Components with a field inside that no script can see, in which something was typed. */
+const hiding = new Set<Element>();
+/** What was typed in one of them since the user last went to another place in it. */
+let unseen = { field: 0, text: "" };
+/** The next key can write in the middle of what is there, or replace it. */
+let isMovedInside = false;
+
+const startUnseen = (): void => {
+  lastNumber += 1;
+  unseen = { field: lastNumber, text: "" };
+  isMovedInside = false;
+};
+
+const noteUnseen = (component: Element, { inputType, data }: InputEvent): void => {
+  hiding.add(component);
+  const { field, text } = unseen;
+  const isErased = inputType === "deleteContentBackward" && text !== "";
+  const isAdded = /^insert(?:Text|FromPaste|FromDrop)$/u.test(inputType) && data !== null;
+  if (isMovedInside || (!isErased && !isAdded)) {
+    send({ kind: "secret-unseen" });
+    return;
+  }
+  unseen = { field, text: isAdded ? text + data : text.replace(/.$/su, "") };
+  tell(field, unseen.text);
+};
+
+/** The innermost element that got the event, also inside an open component. */
+export const targetOf = (event: Event): Element => {
+  const [inner] = event.composedPath();
+  if (inner instanceof Element) {
+    return inner;
+  }
+  // An element that the app moved here from a frame has the classes of that frame.
+  return (event instanceof UIEvent ? innermostFocus() : null) ?? document.documentElement;
+};
+
+const MOVES = /^(?:Arrow|Home$|End$|Page)/u;
+
+const onKeyDown = (event: KeyboardEvent): void => {
+  if (event.key === "Tab") {
+    startUnseen();
+  } else if (MOVES.test(event.key) || (event.ctrlKey && !event.altKey) || event.metaKey) {
+    isMovedInside = true;
   }
 };
 
 /** Remembers a password field even if it is shown as text before anyone types in it. */
-export const watchPasswordFields = (): void => {
+export const watchSecretFields = (): void => {
   const observer = new MutationObserver((changes) => {
     for (const { target, oldValue } of changes) {
       if (target instanceof Element && oldValue?.toLowerCase() === "password") {
@@ -61,32 +115,43 @@ export const watchPasswordFields = (): void => {
       subtree: true,
     });
   };
+  const options = { capture: true, passive: true };
   observe();
   // A tab that the app opens can get its address without a new window. Then only the document is new.
-  addEventListener("readystatechange", observe, { capture: true, passive: true });
-  addEventListener(
-    "input",
-    (event) => {
-      const [field] = event.composedPath();
-      if (field instanceof Element) {
-        remember(field);
-      }
-    },
-    { capture: true, passive: true },
-  );
+  addEventListener("readystatechange", observe, options);
   // The observer can't see into a component. There a field is remembered once the user gets to it.
   for (const name of ["focusin", "pointerdown"]) {
     addEventListener(
       name,
       (event) => {
+        startUnseen();
         const [field] = event.composedPath();
         if (field instanceof Element && isPassword(field)) {
           wasPassword.add(field);
         }
       },
-      { capture: true, passive: true },
+      options,
     );
   }
+  addEventListener("keydown", onKeyDown, options);
+  addEventListener(
+    "input",
+    (event) => {
+      const field = targetOf(event);
+      const text = valueOf(field);
+      if (text !== undefined && isSecret(field)) {
+        tellValue(field, text);
+      } else if (
+        text === undefined &&
+        event.isTrusted &&
+        event instanceof InputEvent &&
+        !(field instanceof HTMLElement && field.isContentEditable)
+      ) {
+        noteUnseen(field, event);
+      }
+    },
+    options,
+  );
 };
 
 /**
@@ -113,10 +178,7 @@ const everyElement = (root: Document | ShadowRoot): Element[] => {
 
 /** Chromium shows a password field as dots, so only other secret fields can be read. */
 const isReadable = (element: Element): boolean =>
-  (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) &&
-  isSecret(element) &&
-  !isPassword(element) &&
-  element.value !== "";
+  isSecret(element) && !isPassword(element) && Boolean(valueOf(element));
 
 const isVisible = (element: Element): boolean => {
   const { width, height } = element.getBoundingClientRect();
@@ -131,40 +193,12 @@ export const secretsOnScreen = (): Secrets => {
       .filter((element) => isFrame(element) && isVisible(element))
       .map((frame) => scriptIn(frame)?.secretsOnScreen() ?? "unknown"),
   );
-  if (inFrames.has("readable") || elements.some((element) => isReadable(element))) {
+  if (
+    inFrames.has("readable") ||
+    elements.some((element) => isReadable(element)) ||
+    [...hiding].some((component) => isVisible(component))
+  ) {
     return "readable";
   }
   return inFrames.has("unknown") ? "unknown" : "hidden";
-};
-
-/** Short ones would be found in almost any text. */
-const SHORTEST_SECRET = 3;
-
-const inBase64 = (text: string): string =>
-  btoa(String.fromCodePoint(...new TextEncoder().encode(text)));
-
-/** Every way in which an app usually writes a text into a request. */
-const spellings = (secret: string): string[] => [
-  secret,
-  JSON.stringify(secret).slice(1, -1),
-  encodeURIComponent(secret),
-  new URLSearchParams({ "": secret }).toString().slice(1),
-  inBase64(secret),
-];
-
-/** Whether something that the user typed in a secret field of this page is in the text. */
-export const holdsSecret = (text: string): boolean => {
-  for (const element of everyElement(document)) {
-    remember(element);
-  }
-  const secrets = [...typed.values()];
-  // A code is often typed in one field for each digit.
-  const pieces = secrets.filter((secret) => secret.length < SHORTEST_SECRET).join("");
-  return (
-    isTypedUnseen ||
-    [...secrets, pieces]
-      .filter((secret) => secret.length >= SHORTEST_SECRET)
-      .flatMap((secret) => spellings(secret))
-      .some((secret) => text.includes(secret))
-  );
 };

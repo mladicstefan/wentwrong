@@ -5,7 +5,7 @@ use crate::chromium::{Context, ContextId, FrameId, SessionId};
 use crate::log::{Source, TabNumber, WorkerNumber};
 use crate::page::WORLD;
 use crate::page_messages::Place;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// A place where a page script runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,6 +25,8 @@ pub(crate) struct Targets {
 pub(crate) struct Target {
     pub(crate) source: Source,
     pub(crate) kind: Kind,
+    /// Where the page is that started this worker or holds this frame.
+    pub(crate) parent: Option<SessionId>,
     contexts: HashMap<ContextId, Known>,
 }
 
@@ -51,20 +53,20 @@ impl Targets {
     pub(crate) fn add_tab(&mut self, session: SessionId) -> Source {
         self.tabs = self.tabs.saturating_add(1);
         let source = Source { tab: Some(TabNumber(self.tabs)), worker: None };
-        self.add(session, source, Kind::Tab { main_frame: None, place: Place::Elsewhere })
+        self.add(session, None, source, Kind::Tab { main_frame: None, place: Place::Elsewhere })
     }
 
-    pub(crate) fn add_worker(&mut self, session: SessionId, of: Source) -> Source {
+    pub(crate) fn add_worker(&mut self, session: SessionId, parent: Option<SessionId>, of: Source) -> Source {
         self.workers = self.workers.saturating_add(1);
-        self.add(session, Source { tab: of.tab, worker: Some(WorkerNumber(self.workers)) }, Kind::Worker)
+        self.add(session, parent, Source { tab: of.tab, worker: Some(WorkerNumber(self.workers)) }, Kind::Worker)
     }
 
-    pub(crate) fn add_frame(&mut self, session: SessionId, of: Source) -> Source {
-        self.add(session, of, Kind::Frame)
+    pub(crate) fn add_frame(&mut self, session: SessionId, parent: Option<SessionId>, of: Source) -> Source {
+        self.add(session, parent, of, Kind::Frame)
     }
 
-    fn add(&mut self, session: SessionId, source: Source, kind: Kind) -> Source {
-        let _ = self.open.insert(session, Target { source, kind, contexts: HashMap::new() });
+    fn add(&mut self, session: SessionId, parent: Option<SessionId>, source: Source, kind: Kind) -> Source {
+        let _ = self.open.insert(session, Target { source, kind, parent, contexts: HashMap::new() });
         source
     }
 
@@ -96,16 +98,6 @@ impl Targets {
             Some((PageScript { session: session.clone(), context: context.clone() }, known.place))
         })
     }
-
-    /// Every page script that runs in the app, in any tab and frame.
-    pub(crate) fn page_scripts_in_app(&self) -> HashSet<(SessionId, ContextId)> {
-        let of = |(session, target): (&SessionId, &Target)| {
-            let ours =
-                target.contexts.iter().filter(|(_, known)| known.is_page_script && known.place == Place::Recorded);
-            ours.map(|(context, _)| (session.clone(), context.clone())).collect::<Vec<_>>()
-        };
-        self.open.iter().flat_map(of).collect()
-    }
 }
 
 impl Target {
@@ -113,7 +105,9 @@ impl Target {
         let place =
             if Origin::of_document(&context.origin).as_ref() == Some(app) { Place::Recorded } else { Place::Elsewhere };
         let frame = context.aux_data.map(|aux| aux.frame_id);
-        let known = Known { is_page_script: context.name == WORLD, place, frame };
+        // The app names its own workers, and there is no page script in them.
+        let is_page_script = context.name == WORLD && !matches!(self.kind, Kind::Worker);
+        let known = Known { is_page_script, place, frame };
         let _ = self.contexts.insert(context.id, known);
     }
 
@@ -128,6 +122,11 @@ impl Target {
     /// Where a page script runs. `None` if it isn't one.
     pub(crate) fn page_script(&self, context: &ContextId) -> Option<Place> {
         self.contexts.get(context).filter(|known| known.is_page_script).map(|known| known.place)
+    }
+
+    pub(crate) fn page_script_in(&self, frame: &FrameId) -> Option<ContextId> {
+        let is_in = |known: &Known| known.is_page_script && known.frame.as_ref() == Some(frame);
+        self.contexts.iter().find(|(_, known)| is_in(known)).map(|(context, _)| context.clone())
     }
 
     pub(crate) fn is_app_code(&self, context: &ContextId) -> bool {

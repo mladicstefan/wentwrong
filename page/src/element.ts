@@ -95,7 +95,8 @@ const pathOf = (element: Element): string => {
       steps.unshift(" >>> ", step);
       current = parent.host;
     } else if (view.frameElement === null) {
-      return [step, ...steps].join("");
+      // Around this may be a page with another address, which nobody here can see into.
+      return [view.parent === view ? "" : "? >>> ", step, ...steps].join("");
     } else {
       steps.unshift(" >>> ", step);
       current = view.frameElement;

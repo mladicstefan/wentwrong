@@ -25,13 +25,19 @@ pub(crate) struct CommandId(u64);
 /// Sends commands.
 #[derive(Debug)]
 pub(crate) struct Commands<W> {
-    to: W,
+    /// `None` once Chromium closes. What it has already said can still be read.
+    to: Option<W>,
     last: u64,
 }
 
 impl<W: Write> Commands<W> {
     pub(crate) fn new(to: W) -> Self {
-        Self { to, last: 0 }
+        Self { to: Some(to), last: 0 }
+    }
+
+    /// Without this pipe Chromium closes.
+    pub(crate) fn close(&mut self) {
+        self.to = None;
     }
 
     /// Without a session the command goes to the browser itself, with one to that page.
@@ -51,7 +57,10 @@ impl<W: Write> Commands<W> {
         let unreadable = |error| PipeError::Unreadable { what: C::METHOD.to_owned(), error };
         let mut bytes = serde_json::to_vec(&sent).map_err(unreadable)?;
         bytes.push(0);
-        self.to.write_all(&bytes)?;
+        match self.to.as_mut().map_or(Ok(()), |to| to.write_all(&bytes)) {
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => self.close(),
+            written => written?,
+        }
         Ok(id)
     }
 }
@@ -147,6 +156,8 @@ fn inside(method: &str, params: &RawValue) -> Result<Option<Inside>, PipeError> 
         "Runtime.executionContextCreated" => Inside::ContextCreated(read(method, params)?),
         "Runtime.executionContextDestroyed" => Inside::ContextDestroyed(read(method, params)?),
         "Runtime.executionContextsCleared" => Inside::ContextsCleared(read(method, params)?),
+        "Inspector.targetCrashed" => Inside::Crashed(read(method, params)?),
+        "Page.documentOpened" => Inside::DocumentOpened(read(method, params)?),
         "Page.frameNavigated" => Inside::FrameNavigated(read(method, params)?),
         "Page.navigatedWithinDocument" => Inside::NavigatedWithinDocument(read(method, params)?),
         "Runtime.consoleAPICalled" => Inside::Console(read(method, params)?),
@@ -220,7 +231,18 @@ impl<'de> Deserialize<'de> for Fields<'de> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Event, Message, next_message};
+    use super::{Commands, Event, Message, next_message};
+    use crate::chromium::GetVersion;
+
+    #[test]
+    fn a_closed_window_is_no_error_while_there_is_still_something_to_read() {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let mut commands = Commands::new(writer);
+        for _ in 0..2 {
+            let _ = commands.send(None, &GetVersion {}).unwrap();
+        }
+    }
 
     #[test]
     fn unknown_events_are_skipped_and_broken_ones_are_errors() {

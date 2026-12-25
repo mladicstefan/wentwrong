@@ -2,7 +2,7 @@
 //! Names and meaning: <https://chromedevtools.github.io/devtools-protocol/>
 
 use crate::page_messages::Millis;
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use serde_json::value::RawValue;
 use std::collections::BTreeMap;
 
@@ -53,9 +53,6 @@ commands! {
     ReadPage<'a> = "Runtime.callFunctionOn" {
         function_declaration: &'a str, execution_context_id: ContextId, return_by_value: bool
     } -> PageText;
-    AskPage<'a> = "Runtime.callFunctionOn" {
-        function_declaration: &'a str, execution_context_id: ContextId, arguments: Vec<Argument>, return_by_value: bool
-    } -> YesOrNo;
     CaptureScreenshot<'a> = "Page.captureScreenshot" { format: &'a str, quality: u8 } -> Screenshot;
     GetAccessibilityTree = "Accessibility.getFullAXTree" {} -> Ignored;
     GetResponseBody<'a> = "Network.getResponseBody" { request_id: &'a RequestId } -> ResponseBody;
@@ -71,10 +68,15 @@ macro_rules! names {
     ($($name:ident($inner:ty)),*) => {$(
         #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
         #[serde(transparent)]
-        pub(crate) struct $name($inner);
+        pub(crate) struct $name(pub(crate) $inner);
     )*};
 }
 names!(SessionId(String), FrameId(String), RequestId(String), StreamHandle(String), ContextId(u64));
+
+/// Tells `null` from nothing.
+fn present<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Ignored>, D::Error> {
+    Ignored::deserialize(from).map(Some)
+}
 
 /// An answer whose content is saved or passed on without looking inside.
 pub(crate) type Ignored = Box<RawValue>;
@@ -126,16 +128,6 @@ pub(crate) struct PageText {
 #[derive(Debug, Deserialize)]
 pub(crate) struct TextObject {
     pub(crate) value: String,
-}
-
-#[derive(Debug, Deserialize)]
-pub(crate) struct YesOrNo {
-    pub(crate) result: Flag,
-}
-
-#[derive(Debug, Deserialize)]
-pub(crate) struct Flag {
-    pub(crate) value: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -193,6 +185,8 @@ pub(crate) enum Inside {
     ContextCreated(ContextCreated),
     ContextDestroyed(ContextDestroyed),
     ContextsCleared(Nothing),
+    Crashed(Nothing),
+    DocumentOpened(DocumentOpened),
     FrameNavigated(FrameNavigated),
     NavigatedWithinDocument(NavigatedWithinDocument),
     Console(ConsoleCalled),
@@ -250,6 +244,12 @@ pub(crate) struct FrameNavigated {
     pub(crate) frame: Frame,
 }
 
+/// The app replaces a page with `document.open()`.
+#[derive(Debug, Deserialize)]
+pub(crate) struct DocumentOpened {
+    pub(crate) frame: Frame,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Frame {
@@ -284,7 +284,8 @@ pub(crate) struct ConsoleCalled {
 pub(crate) struct RemoteObject {
     pub(crate) class_name: Option<String>,
     pub(crate) description: Option<String>,
-    /// Any JSON value. It is only ever saved as text.
+    /// Any JSON value, also `null`. It is only ever saved as text.
+    #[serde(default, deserialize_with = "present")]
     pub(crate) value: Option<Box<RawValue>>,
     /// The first fields of an object, as Chromium's console shows them.
     pub(crate) preview: Option<Box<RawValue>>,

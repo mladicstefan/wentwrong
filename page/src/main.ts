@@ -2,11 +2,11 @@
 import { type Popup, openPopup } from "./popup.ts";
 import { flush, recordInput } from "./input.ts";
 import { readMessage, readSettings, send } from "./messages.ts";
-import { scriptAtTop } from "./frames.ts";
-import { watchPasswordFields } from "./secrets.ts";
+import { focusOn, innermostFocus, pagesAround, scriptAtTop } from "./frames.ts";
+import { watchSecretFields } from "./secrets.ts";
 import { makeShield } from "./shield.ts";
 
-export { holdsSecret, secretsOnScreen } from "./secrets.ts";
+export { secretsOnScreen } from "./secrets.ts";
 export { readPage } from "./page.ts";
 
 /** Written in front of this script by `src/page.rs`. */
@@ -18,14 +18,6 @@ let popup: Popup | undefined;
 /** What had the focus when F9 was pressed. A frame forgets it when the popup opens in another one. */
 let focused: Element | null = null;
 
-const innermostFocus = (): Element | null => {
-  let element = document.activeElement;
-  while (element?.shadowRoot?.activeElement) {
-    element = element.shadowRoot.activeElement;
-  }
-  return element;
-};
-
 const onKey = (event: KeyboardEvent): boolean => {
   const isHotkey =
     event.key === HOTKEY && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey;
@@ -36,7 +28,11 @@ const onKey = (event: KeyboardEvent): boolean => {
     event.preventDefault();
     if (!event.repeat && !shield.isUp()) {
       flush();
-      shield.raise();
+      raise();
+      // The focus goes from here to the popup and back, also through the pages around this frame.
+      for (const { recorder } of pagesAround()) {
+        recorder?.raise();
+      }
       focused = innermostFocus();
       send({
         kind: "mark-asked",
@@ -60,32 +56,37 @@ const onKey = (event: KeyboardEvent): boolean => {
 
 const shield = makeShield(onKey);
 
+/** Called by the scripts of the frames inside this page, which lower it again. */
+export const { raise, lower } = shield;
+
 /** Called by the program. */
 export const receive = (text: string): void => {
   const message = readMessage(text);
   switch (message.kind) {
     case "open-popup": {
       // F9 can have been pressed in a frame.
-      shield.raise();
+      raise();
       try {
         popup = openPopup(message, () => {
           popup = undefined;
-          shield.lower();
+          lower();
         });
       } finally {
         // A page that isn't HTML can't show it. The app must get its keys back.
         if (popup === undefined) {
-          shield.lower();
+          lower();
           send({ kind: "cancelled" });
         }
       }
       break;
     }
     case "popup-closed": {
-      if (focused instanceof HTMLElement) {
-        focused.focus({ preventScroll: true });
+      globalThis.window.focus();
+      focusOn(focused);
+      for (const { recorder } of pagesAround()) {
+        recorder?.lower();
       }
-      shield.lowerFromElsewhere();
+      lower();
       break;
     }
     case "saved": {
@@ -100,10 +101,15 @@ export const receive = (text: string): void => {
 };
 
 const settings = readSettings(recorderSettings);
-// Everywhere, because F9 works in every frame.
-shield.start();
-// An empty frame has no address of its own, but it has the origin of the page that made it.
-if (globalThis.origin === settings.origin) {
-  watchPasswordFields();
-  recordInput(settings);
-}
+
+/** Again by the program, when the app has replaced the page together with everything that listened to it. */
+export const start = (): void => {
+  // Everywhere, because F9 works in every frame, and what is typed in one can be sent by another.
+  shield.start();
+  watchSecretFields();
+  // An empty frame has no address of its own, but it has the origin of the page that made it.
+  if (globalThis.origin === settings.origin) {
+    recordInput(settings);
+  }
+};
+start();

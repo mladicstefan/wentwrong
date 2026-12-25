@@ -1,5 +1,6 @@
 // Runs the real program with a real Chromium. The test drives the window as a user would.
 import { type App, startApp } from "./app.ts";
+import assert from "node:assert/strict";
 import { type Browser, type CDPSession, type Page, chromium } from "playwright-core";
 import { type ChildProcess, spawn } from "node:child_process";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
@@ -127,9 +128,12 @@ export const startRecorder = async (url: string, settings: string): Promise<Reco
     disk: () => readTree(state),
     screen: () => readScreen(devtools),
     stop: async () => {
-      const ended = once(program, "exit");
-      await devtools.send("Browser.close");
-      await ended;
+      if (program.exitCode === null) {
+        const ended = once(program, "exit");
+        await devtools.send("Browser.close");
+        await ended;
+      }
+      assert.equal(program.exitCode, 0);
       await rm(folder, { recursive: true });
     },
   };

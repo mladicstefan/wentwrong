@@ -4,6 +4,7 @@
 use crate::address::{Address, Data};
 use crate::chromium::{Ignored, StackTrace};
 use crate::page_messages::{Description, Input, MarkNumber, Millis, Place, Words};
+use crate::privacy::Privacy;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder, File, OpenOptions};
@@ -16,7 +17,7 @@ const KEPT_FOR: Duration = Duration::from_hours(14 * 24);
 const FILE: &str = "recording.jsonl";
 
 /// The place of an event in its recording. It never changes, so a report or a replay can name an event by it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(transparent)]
 pub(crate) struct EventId(u64);
 
@@ -59,6 +60,8 @@ pub(crate) enum Recorded {
     },
     TabOpened,
     TabClosed,
+    /// The page itself crashed. The tab is still there.
+    Crashed,
     WorkerStarted {
         /// `worker`, `shared_worker` or `service_worker`.
         of: String,
@@ -88,7 +91,7 @@ pub(crate) enum Recorded {
         headers: BTreeMap<String, Words>,
         stack: Option<Stack>,
     },
-    /// What the app sent with a request. It comes a little later, because it is checked for passwords first.
+    /// What the app sent with a request.
     RequestBody {
         request: EventId,
         body: Body,
@@ -216,10 +219,8 @@ pub(crate) enum LeftOut {
     FileOrTooLong,
     /// A picture, or something compressed. Nobody can see whether it holds a password.
     NotText,
-    /// The user typed a password, code or card number that is in it, or it holds a login.
+    /// A typed password, code or card number may be in it, or another login.
     HoldsSecret,
-    /// The page was gone before it could say whether a password is in it.
-    NotChecked,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -229,6 +230,7 @@ pub(crate) enum Dropped {
     PressedAgain,
     PageWasLoadedAgain,
     TabClosed,
+    PageCrashed,
     ChromiumClosed,
 }
 
@@ -256,10 +258,10 @@ struct Call {
 }
 
 impl Stack {
-    pub(crate) fn new(trace: StackTrace, data: Data) -> Self {
+    pub(crate) fn new(trace: StackTrace, privacy: &Privacy) -> Self {
         let calls = trace.call_frames.into_iter().map(|frame| Call {
             function: frame.function_name,
-            address: Address::new(&frame.url, data),
+            address: Address::new(&frame.url, privacy),
             line: frame.line_number.saturating_add(1),
             column: frame.column_number.saturating_add(1),
         });
@@ -267,7 +269,7 @@ impl Stack {
             calls: calls.collect(),
             started_by: trace.parent.map(|mut parent| {
                 let through = parent.description.take();
-                Box::new(StartedBy { through, stack: Self::new(*parent, data) })
+                Box::new(StartedBy { through, stack: Self::new(*parent, privacy) })
             }),
         }
     }

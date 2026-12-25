@@ -47,6 +47,11 @@ impl Browser {
         self.commands.send(to, command)
     }
 
+    /// Closes Chromium.
+    pub(crate) fn close(&mut self) {
+        self.commands.close();
+    }
+
     pub(crate) fn attach_to_all(&mut self, inside: Option<&SessionId>) -> Result<CommandId, PipeError> {
         self.send(inside, &AttachToAll { auto_attach: true, wait_for_debugger_on_start: true, flatten: true })
     }
@@ -72,6 +77,16 @@ impl Browser {
         sent.push(self.attach_to_all(to)?);
         sent.push(self.send(to, &RunIfWaiting {})?);
         Ok(sent)
+    }
+
+    /// The app has replaced the page, and with it everything that the page script listens to.
+    pub(crate) fn restart(&mut self, script: &PageScript) -> Result<CommandId, PipeError> {
+        let context = script.context.clone();
+        let declaration = "() => recorder.start()";
+        self.send(
+            Some(&script.session),
+            &CallFunction { function_declaration: declaration, execution_context_id: context, arguments: Vec::new() },
+        )
     }
 
     pub(crate) fn tell(&mut self, script: &PageScript, message: &ToPage) -> Result<CommandId, PipeError> {

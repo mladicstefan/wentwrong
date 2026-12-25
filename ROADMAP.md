@@ -68,8 +68,9 @@ MSAI can show real customers once a real system is connected. Use `made-up` only
 ## Invariants
 | Always true | Held by |
 | :--- | :--- |
-| What someone types in a password field never leaves the page script | Type: such a key has no field for its character. Test over many kinds of field |
-| What the app sends is saved only after every open page of the app said that no typed password is in it | One function writes it. Test with 11 ways of sending one |
+| What someone types in a password field never reaches the disk | Type: such a key has no field for its character, and the text itself can't be written as JSON. Test over many kinds of field |
+| What the app sends is saved only after it was compared with every typed password | Type: an address can't be made without it, and one function writes all bodies. Tests over the ways to write and to send one, also from another tab, frame or page |
+| Nothing that Chromium said is lost when the window closes | Test with 30 requests of 1 MB each |
 | Anything read from the browser or a file is checked before use | Lint: no `any`, no `as`, no `serde_json::Value` |
 | The popup never triggers the app, and the app never sees its keys | Test in a real browser |
 | Sending once starts at most one worker | Test: send twice, stop the program in between |
