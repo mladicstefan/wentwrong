@@ -1,0 +1,36 @@
+# Tests may crash. Clippy has no such switch for the other rules, so those hold in tests too.
+allow-expect-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-panic-in-tests = true
+allow-unwrap-in-tests = true
+
+disallowed-methods = [
+    { path = "std::thread::spawn", reason = "nobody waits for this thread; use std::thread::scope" },
+    { path = "std::thread::Builder::spawn", reason = "nobody waits for this thread; use std::thread::scope" },
+    { path = "std::process::abort", reason = "loses the recording" },
+    { path = "std::panic::panic_any", reason = "return an error" },
+    { path = "std::panic::resume_unwind", reason = "return an error" },
+    # Loses the error. `?`, `match`, `map_err` and `unwrap_or_else(|error| ..)` show it.
+    { path = "std::result::Result::is_err", reason = "loses the error; use `if let Err(error)`" },
+    { path = "std::result::Result::is_ok", reason = "loses the error; use `match`" },
+    { path = "std::result::Result::is_ok_and", reason = "loses the error; use `match`" },
+    { path = "std::result::Result::map_or", reason = "loses the error; use map_or_else" },
+    { path = "std::result::Result::ok", reason = "loses the error; use `?` or `match`" },
+    { path = "std::result::Result::or", reason = "loses the error; use or_else" },
+    { path = "std::result::Result::unwrap_or", reason = "loses the error; use unwrap_or_else" },
+    { path = "std::result::Result::unwrap_or_default", reason = "loses the error; use unwrap_or_else" },
+    # Crashes on a wrong position, length or second borrow.
+    { path = "slice::copy_from_slice", reason = "can crash; copy with zip, or parse with <[T; N]>::try_from" },
+    { path = "slice::split_at", reason = "can crash; use split_at_checked" },
+    { path = "str::split_at", reason = "can crash; use split_at_checked" },
+    { path = "std::cell::RefCell::borrow", reason = "can crash; use try_borrow" },
+    { path = "std::cell::RefCell::borrow_mut", reason = "can crash; use try_borrow_mut" },
+    { path = "std::vec::Vec::insert", reason = "can crash; use push, or a VecDeque or BTreeMap" },
+    { path = "std::vec::Vec::remove", reason = "can crash; use retain, pop, or a VecDeque or BTreeMap" },
+    { path = "std::vec::Vec::swap_remove", reason = "can crash; use retain or pop" },
+]
+
+disallowed-types = [
+    { path = "std::process::Command", reason = "only src/programs.rs starts programs" },
+    { path = "serde_json::Value", reason = "parse into a type that can't hold a wrong value", allow-invalid = true },
+]

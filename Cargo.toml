@@ -1,0 +1,79 @@
+[package]
+name = "msai-bug-recorder"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[dependencies]
+
+# Every lint named here, and every entry in clippy.toml, needs a case in scripts/rules.py that proves it fires.
+[lints.rust]
+unsafe_code = "forbid"
+unused = { level = "deny", priority = -1 }
+# The rest of "nothing unused", which the `unused` group leaves out.
+redundant_imports = "deny"
+unreachable_pub = "deny"
+unused_lifetimes = "deny"
+unused_macro_rules = "deny"
+unused_qualifications = "deny"
+unused_results = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+
+# A crash loses the recording.
+arithmetic_side_effects = "deny" # overflow and division by zero
+exit = "deny"                    # skips the clean stop
+expect_used = "deny"
+indexing_slicing = "deny"
+panic = "deny"
+panic_in_result_fn = "deny"      # also catches assert! where an error could be returned
+string_slice = "deny"            # crashes in the middle of a UTF-8 character
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+unwrap_used = "deny"
+large_stack_frames = "deny"      # a stack overflow ends the whole process and can't be caught
+
+# A lost error hides "we don't know if it worked".
+as_conversions = "deny"             # silently changes a number that doesn't fit
+assertions_on_result_states = "deny" # drops the error from the message
+let_underscore_must_use = "deny"
+map_err_ignore = "deny"
+unused_result_ok = "deny"
+wildcard_enum_match_arm = "deny"    # a new variant must be handled, not swallowed
+
+# Locks.
+mem_forget = "deny"                    # a forgotten guard is never released
+significant_drop_in_scrutinee = "deny" # a lock held through a whole match can deadlock
+# Not significant_drop_tightening: on 1.100.1 it asks to drop a lock that is still borrowed.
+
+# Wrong without looking wrong.
+cfg_not_test = "deny"               # code the tests never see
+collection_is_never_read = "deny"   # work whose result is lost
+debug_assert_with_mut_call = "deny" # behaves differently in release
+path_buf_push_overwrite = "deny"    # an absolute part replaces the whole path
+read_zero_byte_vec = "deny"         # reads nothing and reports success
+
+# Needless work, where the fix is also shorter.
+needless_collect = "deny"
+redundant_clone = "deny"
+
+# Output goes through one function that returns the error.
+dbg_macro = "deny"
+print_stderr = "deny"
+print_stdout = "deny"
+
+# An exception is `#[expect(.., reason = "..")]`, and scripts/rules.py lists the files that may have one.
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+disallowed_methods = "deny"
+disallowed_types = "deny"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+overflow-checks = true
+strip = "debuginfo"
