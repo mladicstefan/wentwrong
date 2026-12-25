@@ -18,7 +18,7 @@ The program opens its own Chromium window with its own profile and talks to it o
 | :--- | :--- |
 | Can Rust do it? | Yes. Window, recording, F9, screenshot, popup and report on disk, in a visible Chromium 159 with real key presses. 0.7 MB, no `unsafe` of our own |
 | Without help from the app? | Yes, on a plain page with no ids and the strictest content policy (`default-src 'none'`) |
-| Can a recording be replayed? | 18 presses and keys on MSAI gave the same address, focus and text in 5 of 5 runs. Scrolling and dragging not tried |
+| Can a recording be replayed? | 18 presses and keys on MSAI gave the same address, focus and text in 5 of 5 runs. Wheel, page scrolling and dragging the canvas of the job builder: also 5 of 5 each |
 | Does the popup disturb the app? | No. Letters typed in it pressed none of MSAI's letter keys, also above an open dialog |
 | Are elements told apart without ids? | Role and visible name were unique for all 99 controls on three MSAI screens |
 
@@ -111,10 +111,10 @@ You asked to skip the questions, so each of these is the recommended option. The
 - [How does a report start an AI worker?](https://github.com/mladicstefan/msai-bug-recorder/issues/7): Claude Code in the background on your computer
 - [Which lint rules apply?](https://github.com/mladicstefan/msai-bug-recorder/issues/8): Lauren Tan's Oxlint setup plus the MSAI rules
 - [In which order is it built?](https://github.com/mladicstefan/msai-bug-recorder/issues/9): Rules, record, replay, worker, any app, any website
+- [How should the popup look and what does it say after sending?](https://github.com/mladicstefan/msai-bug-recorder/issues/11): Bottom right, "Event 1", then "Event 1 saved" with the folder
+- [How do scrolling and dragging replay the same way?](https://github.com/mladicstefan/msai-bug-recorder/issues/13): As real mouse events at the exact recorded places, in a window of the same size
+- [Which replay method do we take?](https://github.com/mladicstefan/msai-bug-recorder/issues/14): At the recorded pace, checking the control before each press, stopping at the first event that differs
 
 ## Still open
-- [Does it work on your computer?](https://github.com/mladicstefan/msai-bug-recorder/issues/10)
-- [How should the popup look and what does it say after sending?](https://github.com/mladicstefan/msai-bug-recorder/issues/11)
-- [How does a worker behave on a real bug?](https://github.com/mladicstefan/msai-bug-recorder/issues/12)
-- [How do scrolling and dragging replay the same way?](https://github.com/mladicstefan/msai-bug-recorder/issues/13)
-- [Which replay method do we take?](https://github.com/mladicstefan/msai-bug-recorder/issues/14)
+- [Does it work on your computer?](https://github.com/mladicstefan/msai-bug-recorder/issues/10): needs one try there
+- [How does a worker behave on a real bug?](https://github.com/mladicstefan/msai-bug-recorder/issues/12): needs step 3, and your yes because it uses your subscription
