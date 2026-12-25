@@ -1,7 +1,8 @@
 // Notes every input: pointer, keys, scrolling, pasted text and the size of the window.
 import type { HeldKey, Input, Key, PageSettings, Pointer, TimedInput } from "./generated.ts";
 import { describe, words } from "./element.ts";
-import { isSecret, mayHideField } from "./secrets.ts";
+import { cornerOfFrame } from "./frames.ts";
+import { isSecret, mayHideField, targetOf } from "./secrets.ts";
 import { send } from "./messages.ts";
 
 const MOVES_WAIT_MS = 250;
@@ -35,12 +36,6 @@ const note = (at: number, input: Input): void => {
   }
 };
 
-/** The innermost element that got the event, also inside an open shadow tree. */
-export const targetOf = (event: Event): Element => {
-  const [inner] = event.composedPath();
-  return inner instanceof Element ? inner : document.documentElement;
-};
-
 const HELD: readonly (readonly [string, HeldKey])[] = [
   ["Alt", "alt"],
   ["Control", "control"],
@@ -53,9 +48,9 @@ const heldOf = (event: KeyboardEvent | WheelEvent): HeldKey[] =>
 const pointerOf = (event: PointerEvent): Pointer =>
   event.pointerType === "touch" || event.pointerType === "pen" ? event.pointerType : "mouse";
 
-const placeOf = (event: MouseEvent): { x: number; y: number } => ({
-  x: event.clientX,
-  y: event.clientY,
+const placeOf = (event: MouseEvent, corner = cornerOfFrame()): { x: number; y: number } => ({
+  x: event.clientX + corner.left,
+  y: event.clientY + corner.top,
 });
 
 /** `undefined`: nothing to note, because it would tell more about a secret. */
@@ -78,8 +73,8 @@ const keyOf = (event: KeyboardEvent, target: Element, settings: PageSettings): K
   if (/^[A-Z][\dA-Za-z]+$/u.test(key)) {
     return { is: "named", name: key, code };
   }
-  // Control with a letter is a shortcut, but Control and Alt together type symbols on many keyboards.
-  const isShortcut = event.ctrlKey !== event.altKey || event.metaKey;
+  // Alt with a letter types a symbol on many keyboards, also together with Control.
+  const isShortcut = (event.ctrlKey && !event.altKey) || event.metaKey;
   return settings.words === "recorded" || isShortcut
     ? { is: "text", text: key, code }
     : { is: "character" };
@@ -131,8 +126,9 @@ export const recordInput = (settings: PageSettings): void => {
     note(at, { input: "pointer-cancel", pointer: pointerOf(event) });
   });
   listen("pointermove", (event) => {
+    const corner = cornerOfFrame();
     for (const move of event.getCoalescedEvents()) {
-      note(timeOf(move), { input: "pointer-move", ...placeOf(move) });
+      note(timeOf(move), { input: "pointer-move", ...placeOf(move, corner) });
     }
   });
   listen("wheel", (event, at) => {
@@ -190,10 +186,12 @@ export const recordInput = (settings: PageSettings): void => {
       });
     }
   });
-  listen("resize", (_, at) => {
-    noteSize(at);
-  });
   listen("pagehide", flush);
-  noteSize(Math.round(performance.timeOrigin + performance.now()));
+  if (globalThis.window === globalThis.window.top) {
+    listen("resize", (_, at) => {
+      noteSize(at);
+    });
+    noteSize(Math.round(performance.timeOrigin + performance.now()));
+  }
   setInterval(flush, MOVES_WAIT_MS);
 };

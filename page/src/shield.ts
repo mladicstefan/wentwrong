@@ -26,32 +26,35 @@ export type Shield = {
 /** `onKey` sees every key first. It returns true for keys that the app must never get. */
 export const makeShield = (onKey: (event: KeyboardEvent) => boolean): Shield => {
   let up = false;
-  /** Keys pressed while the shield was up. Their release, or their repeating, must not reach the app later. */
-  const held = new Set<string>();
+  /** Keys that went down in the app. Only their repeating and their release are for the app too. */
+  const pressed = new Set<string>();
+  /** Until then, a key that nobody saw going down was pressed in another page of the app. */
+  let hadPopup = false;
 
   let isPressedInApp = false;
 
   const hidesKey = (event: KeyboardEvent): boolean => {
-    const isNewPress = event.type === "keydown" && !event.repeat;
     // Before `onKey`, because Escape lowers the shield and still belongs to the popup.
     const wasUp = up;
     const isMine = onKey(event);
-    const wasHeld = held.has(event.code);
-    if (wasUp || isMine) {
-      if (event.type === "keydown") {
-        held.add(event.code);
+    const { type, code, repeat } = event;
+    if (type === "keydown" && !repeat) {
+      if (wasUp || isMine) {
+        pressed.delete(code);
+      } else {
+        pressed.add(code);
       }
-      // The release of a key that went down in the app belongs to the app.
-      return event.type !== "keyup" || wasHeld || isMine;
+      return wasUp || isMine;
     }
-    if (isNewPress || event.type === "keyup") {
-      held.delete(event.code);
+    const isForApp = pressed.has(code) || !hadPopup;
+    if (type === "keyup") {
+      pressed.delete(code);
+      return isMine || !isForApp;
     }
-    if (wasHeld && !isNewPress) {
+    if (!isForApp && !up) {
       event.preventDefault();
-      return true;
     }
-    return false;
+    return wasUp || isMine || !isForApp;
   };
 
   const hides = (event: Event): boolean => {
@@ -86,6 +89,7 @@ export const makeShield = (onKey: (event: KeyboardEvent) => boolean): Shield => 
     isUp: () => up,
     raise: () => {
       up = true;
+      hadPopup = true;
     },
     lower: () => {
       up = false;

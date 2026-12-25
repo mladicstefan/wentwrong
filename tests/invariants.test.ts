@@ -1,39 +1,20 @@
-import { type App, startApp } from "./app.ts";
-import { type Recorder, inOrder, mark, startRecorder, until, untilShown } from "./recorder.ts";
-import { after, before, test } from "node:test";
+import {
+  MADE_UP,
+  type Recorder,
+  findOnDisk,
+  inOrder,
+  kindsOf,
+  mark,
+  record,
+  startRecorder,
+  typedText,
+  until,
+  untilShown,
+} from "./recorder.ts";
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
-
-const MADE_UP = 'data = "made-up"\nname-attribute = "data-name"';
-
-let app: App;
-before(async () => {
-  app = await startApp();
-});
-after(() => {
-  app.close();
-});
-
-/** Runs the test with a recorder of its own. */
-const record =
-  (settings: string, use: (recorder: Recorder) => Promise<void>) => async (): Promise<void> => {
-    const recorder = await startRecorder(`${app.url}/orders?ADDRESS-TEXT`, settings);
-    try {
-      await use(recorder);
-    } finally {
-      await recorder.stop();
-    }
-  };
-
-/** Where these texts are on the disk, in any file and in both encodings that Chromium uses. */
-const findOnDisk = async ({ disk }: Recorder, texts: readonly string[]): Promise<string[]> => {
-  const files = await disk();
-  return texts.flatMap((text) =>
-    files
-      .filter(({ bytes }) => bytes.includes(text) || bytes.includes(Buffer.from(text, "utf16le")))
-      .map(({ name }) => `${text} in ${name.replace(/\d{13}/u, "*")}`),
-  );
-};
+import { startApp } from "./app.ts";
+import { test } from "node:test";
 
 /** Types a different secret in every kind of field that must stay secret. */
 const typeSecrets = async ({ page }: Recorder): Promise<string[]> => {
@@ -67,6 +48,9 @@ const typeSecrets = async ({ page }: Recorder): Promise<string[]> => {
   return [...[...fields, ...hidden, "inner"].map((field) => `Secret-${field}`), "-shown"];
 };
 
+const PLANTED =
+  "ADDRESS QUERY PAGE CONSOLE ERROR ANSWER LIVE SENT HEADER SOCKET REPLY WORKER SHARED SERVICE";
+
 /** Uses everything that shows a planted text, and says which of them were recorded. */
 const everything = async (recorder: Recorder): Promise<string[]> => {
   const { page } = recorder;
@@ -75,22 +59,12 @@ const everything = async (recorder: Recorder): Promise<string[]> => {
   await page.locator("#fail").click();
   await sleep(500);
   await mark(recorder, "MY-DESCRIPTION");
-  const planted = "ADDRESS QUERY PAGE CONSOLE ERROR ANSWER LIVE"
-    .split(" ")
-    .map((name) => `${name}-TEXT`);
+  const planted = PLANTED.split(" ").map((name) => `${name}-TEXT`);
   const recorded = (await recorder.disk()).filter(({ name }) => name.startsWith("recordings"));
   const found = planted.filter((text) => recorded.some(({ bytes }) => bytes.includes(text)));
   return typedText(await recorder.lines()) === "" ? found : [...found, "TYPED-TEXT"];
 };
 
-/** The characters that were recorded, one after the other. */
-const typedText = (lines: readonly string[]): string =>
-  lines
-    .map(
-      (line) =>
-        /"key-down","key":\{"is":"text","text":"(?<text>.)"/u.exec(line)?.groups?.["text"] ?? "",
-    )
-    .join("");
 void test(
   "keeps every kind of password off the disk, even for made-up data",
   record(MADE_UP, async (recorder) => {
@@ -138,9 +112,7 @@ void test(
 void test(
   "saves all of it for made-up data",
   record(MADE_UP, async (recorder) => {
-    const all = "ADDRESS QUERY PAGE CONSOLE ERROR ANSWER LIVE TYPED"
-      .split(" ")
-      .map((name) => `${name}-TEXT`);
+    const all = `${PLANTED} TYPED`.split(" ").map((name) => `${name}-TEXT`);
     assert.deepEqual(await everything(recorder), all);
   }),
 );
@@ -160,9 +132,7 @@ void test(
       await recorder.page.keyboard.type("still possible");
       await recorder.page.keyboard.press("Control+Enter");
       await untilShown(recorder.screen, "saved");
-      const kinds = (await recorder.lines()).map(
-        (line) => /"kind":"(?<kind>[\w-]+)"/u.exec(line)?.groups?.["kind"],
-      );
+      const kinds = kindsOf(await recorder.lines());
       // The end of a request of the app itself can come after the page has left.
       const since = kinds.slice(kinds.indexOf("left")).filter((kind) => kind !== "request-failed");
       assert.deepEqual(since, ["left", "mark", "described", "evidence"]);
@@ -230,8 +200,8 @@ void test(
     for (const line of [
       "dialog: Event 1",
       "textbox: What went wrong?",
-      "button: Cancel (Esc)",
-      "button: Save (Ctrl Enter)",
+      "button: Cancel Esc",
+      "button: Save Ctrl Enter",
     ]) {
       assert.ok(shown.includes(line), `${line} is missing in ${shown.join("\n")}`);
     }
@@ -294,6 +264,7 @@ void test(
 );
 
 void test("keeps a saved description when the program is killed", async () => {
+  const app = await startApp();
   const recorder = await startRecorder(app.url, MADE_UP);
   await recorder.page.keyboard.press("F9");
   await untilShown(recorder.screen, "What went wrong?");
@@ -308,31 +279,12 @@ void test("keeps a saved description when the program is killed", async () => {
   const lines = await recorder.lines();
   assert.ok(lines.some((line) => line.includes("Survives")));
   assert.ok(lines.every((line) => line.endsWith("}")));
+  app.close();
 });
 
 void test(
-  "takes no picture while a frame is on the screen, because nothing sees into it",
-  record(MADE_UP, async (recorder) => {
-    await recorder.page.evaluate(async () => {
-      const frame = document.createElement("iframe");
-      frame.src = "/frame";
-      document.body.prepend(frame);
-      await new Promise((done) => {
-        frame.addEventListener("load", done);
-      });
-    });
-    await recorder.page.frameLocator("iframe").locator("#code").pressSequentially("123456");
-    await recorder.page.locator("#note").focus();
-    await mark(recorder, "With a frame");
-    const recording = (await recorder.lines()).join("\n");
-    assert.match(recording, /"screenshot":\{"is":"left-out","because":"frame-on-screen"\}/u);
-    assert.match(recording, /"accessibility":\{"is":"left-out","because":"frame-on-screen"\}/u);
-  }),
-);
-
-void test(
   "never leaves the app blocked",
-  record(MADE_UP, async ({ page, screen }) => {
+  record(MADE_UP, async ({ page, screen }, app) => {
     const appHears = async (name: string): Promise<void> => {
       await until(`the app to get ${name}`, async () =>
         (await page.evaluate(`seen.includes(${JSON.stringify(name)})`)) === true ? true : undefined,

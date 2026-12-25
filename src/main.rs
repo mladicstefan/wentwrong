@@ -2,27 +2,33 @@
 
 mod address;
 mod chromium;
+mod credentials;
 mod log;
 mod marks;
 mod page;
 mod page_messages;
 mod pipe;
+mod privacy;
 mod programs;
 mod requests;
 mod session;
 mod settings;
+mod tabs;
+mod targets;
 
-use log::{Dropped, Recording};
-use page::{Inbox, Page, StartError};
-use pipe::{PipeError, next_message};
+use log::Recording;
+use page::Browser;
+use pipe::{Message, PipeError, next_message};
 use programs::Chromium;
-use session::{Next, Session, SessionError};
+use session::{Session, SessionError};
 use settings::{Settings, SettingsError};
 use std::io::{self, BufReader, PipeWriter, Write};
 use std::process::ExitCode;
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
+
+type Inbox = Receiver<Result<Message, PipeError>>;
 
 const A_WHILE: Duration = Duration::from_hours(1);
 
@@ -34,8 +40,8 @@ enum Failure {
     NoChromium(String, io::Error),
     #[error("the recording can't be written: {0}")]
     Disk(#[from] io::Error),
-    #[error(transparent)]
-    Start(#[from] StartError),
+    #[error("the settings can't be written for the page: {0}")]
+    ForPage(#[from] serde_json::Error),
     #[error(transparent)]
     Session(#[from] SessionError),
 }
@@ -80,27 +86,15 @@ fn run() -> Result<(), Failure> {
 }
 
 fn record(to: PipeWriter, inbox: &Inbox, recording: Recording, settings: &Settings) -> Result<(), Failure> {
-    let (page, version) = Page::prepare(to, inbox, settings)?;
-    let mut session = Session::start(page, version, recording, settings)?;
+    let mut session = Session::start(Browser::new(to, settings)?, recording, settings)?;
     loop {
         let now = Instant::now();
         let wait = session.deadline().map_or(A_WHILE, |until| until.saturating_duration_since(now));
-        let next = match inbox.recv_timeout(wait) {
-            Ok(message) => match session.on_message(message) {
-                // The window was closed while something was still on its way to it.
-                Err(SessionError::Pipe(PipeError::Broken(error))) if error.kind() == io::ErrorKind::BrokenPipe => {
-                    Next::Stop
-                }
-                other => other?,
-            },
-            Err(RecvTimeoutError::Timeout) => {
-                session.on_deadline(Instant::now())?;
-                Next::GoOn
-            }
-            Err(RecvTimeoutError::Disconnected) => Next::Stop,
-        };
-        if next == Next::Stop {
-            return Ok(session.drop_mark(Dropped::ChromiumClosed)?);
+        match inbox.recv_timeout(wait) {
+            Ok(message) => session.on_message(message)?,
+            Err(RecvTimeoutError::Timeout) => session.on_deadline(Instant::now())?,
+            // Chromium is gone, and everything that it said has been read.
+            Err(RecvTimeoutError::Disconnected) => return Ok(session.finish()?),
         }
     }
 }

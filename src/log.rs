@@ -4,6 +4,7 @@
 use crate::address::{Address, Data};
 use crate::chromium::{Ignored, StackTrace};
 use crate::page_messages::{Description, Input, MarkNumber, Millis, Place, Words};
+use crate::privacy::Privacy;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder, File, OpenOptions};
@@ -16,14 +17,34 @@ const KEPT_FOR: Duration = Duration::from_hours(14 * 24);
 const FILE: &str = "recording.jsonl";
 
 /// The place of an event in its recording. It never changes, so a report or a replay can name an event by it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(transparent)]
 pub(crate) struct EventId(u64);
+
+/// The first tab is 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub(crate) struct TabNumber(pub(crate) u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub(crate) struct WorkerNumber(pub(crate) u32);
+
+/// Where an event happened. Neither for what concerns the whole recording.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct Source {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) tab: Option<TabNumber>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) worker: Option<WorkerNumber>,
+}
 
 #[derive(Debug, Serialize)]
 struct Line<'a> {
     id: EventId,
     at: Millis,
+    #[serde(flatten)]
+    source: Source,
     event: &'a Recorded,
 }
 
@@ -37,6 +58,16 @@ pub(crate) enum Recorded {
         address: Address,
         data: Data,
     },
+    TabOpened,
+    TabClosed,
+    /// The page itself crashed. The tab is still there.
+    Crashed,
+    WorkerStarted {
+        /// `worker`, `shared_worker` or `service_worker`.
+        of: String,
+        address: Address,
+    },
+    WorkerEnded,
     Address {
         address: Address,
     },
@@ -57,12 +88,19 @@ pub(crate) enum Recorded {
         method: String,
         address: Address,
         of: Option<String>,
+        headers: BTreeMap<String, Words>,
         stack: Option<Stack>,
+    },
+    /// What the app sent with a request.
+    RequestBody {
+        request: EventId,
+        body: Body,
     },
     Answer {
         request: EventId,
         status: u16,
         content: String,
+        headers: BTreeMap<String, Words>,
     },
     AnswerBody {
         request: EventId,
@@ -77,6 +115,15 @@ pub(crate) enum Recorded {
         request: EventId,
         name: Words,
         text: Words,
+    },
+    /// One message of a WebSocket.
+    SocketMessage {
+        request: EventId,
+        from: Side,
+        body: Body,
+    },
+    SocketClosed {
+        request: EventId,
     },
     /// The user pressed F9.
     Mark {
@@ -99,6 +146,13 @@ pub(crate) enum Recorded {
     Problem {
         because: String,
     },
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Side {
+    App,
+    Server,
 }
 
 #[derive(Debug, Serialize)]
@@ -161,6 +215,12 @@ pub(crate) enum LeftOut {
     PasswordOnScreen,
     FrameOnScreen,
     TooLong,
+    /// Chromium doesn't tell which of the two.
+    FileOrTooLong,
+    /// A picture, or something compressed. Nobody can see whether it holds a password.
+    NotText,
+    /// A typed password, code or card number may be in it, or another login.
+    HoldsSecret,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -169,6 +229,8 @@ pub(crate) enum Dropped {
     Cancelled,
     PressedAgain,
     PageWasLoadedAgain,
+    TabClosed,
+    PageCrashed,
     ChromiumClosed,
 }
 
@@ -196,10 +258,10 @@ struct Call {
 }
 
 impl Stack {
-    pub(crate) fn new(trace: StackTrace, data: Data) -> Self {
+    pub(crate) fn new(trace: StackTrace, privacy: &Privacy) -> Self {
         let calls = trace.call_frames.into_iter().map(|frame| Call {
             function: frame.function_name,
-            address: Address::new(&frame.url, data),
+            address: Address::new(&frame.url, privacy),
             line: frame.line_number.saturating_add(1),
             column: frame.column_number.saturating_add(1),
         });
@@ -207,7 +269,7 @@ impl Stack {
             calls: calls.collect(),
             started_by: trace.parent.map(|mut parent| {
                 let through = parent.description.take();
-                Box::new(StartedBy { through, stack: Self::new(*parent, data) })
+                Box::new(StartedBy { through, stack: Self::new(*parent, privacy) })
             }),
         }
     }
@@ -238,9 +300,9 @@ impl Recording {
         &self.folder
     }
 
-    pub(crate) fn add(&mut self, at: Millis, event: &Recorded) -> io::Result<EventId> {
+    pub(crate) fn add(&mut self, at: Millis, source: Source, event: &Recorded) -> io::Result<EventId> {
         let id = EventId(self.next);
-        let mut line = serde_json::to_vec(&Line { id, at, event })?;
+        let mut line = serde_json::to_vec(&Line { id, at, source, event })?;
         line.push(b'\n');
         self.file.write_all(&line)?;
         self.next = self.next.saturating_add(1);
@@ -303,7 +365,7 @@ fn delete_old(parent: &Path, before: Duration) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{FILE, KEPT_FOR, Recorded, Recording, now, since_1970};
+    use super::{FILE, KEPT_FOR, Recorded, Recording, Source, now, since_1970};
     use std::{env, fs, os::unix::fs::PermissionsExt, process};
 
     #[test]
@@ -322,7 +384,7 @@ mod tests {
         make("notes", FILE);
 
         let mut recording = Recording::create(&parent).unwrap();
-        let _ = recording.add(now(), &Recorded::Left).unwrap();
+        let _ = recording.add(now(), Source::default(), &Recorded::Left).unwrap();
         let mode = |path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
         let left = [&*old, &young, "1", "notes"].map(|name| parent.join(name).exists());
         let modes = (mode(recording.folder().to_owned()), mode(recording.folder().join(FILE)));

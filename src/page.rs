@@ -1,118 +1,105 @@
-//! The recorded page: opens it, and sends it commands.
+//! Talks to the browser: sets up each tab, frame and worker, and sends commands.
 
 use crate::address::Data;
 use crate::chromium::{
-    AddBinding, AddScript, Argument, AttachToTarget, CallFunction, Command, ContextId, EnableDebugger, EnableNetwork,
-    EnablePage, EnableRuntime, GetTargets, GetVersion, Navigate, SessionId, SetAsyncCallStackDepth, SkipAllPauses,
-    Version,
+    AddBinding, AddScript, Argument, AttachToAll, CallFunction, Command, EnableDebugger, EnableNetwork, EnablePage,
+    EnableRuntime, RunIfWaiting, SessionId, SetAsyncCallStackDepth, SkipAllPauses,
 };
 use crate::page_messages::{PageSettings, ToPage, WordsAre};
-use crate::pipe::{CommandId, Commands, Message, PipeError};
+use crate::pipe::{CommandId, Commands, PipeError};
 use crate::settings::Settings;
-use std::io::{self, PipeWriter};
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::time::{Duration, Instant};
+use crate::targets::PageScript;
+use std::io::PipeWriter;
 
 const SCRIPT: &str = include_str!("../page/recorder.js");
 /// The page script runs apart from the app's code, in a world with this name. The app can't see or call it.
 pub(crate) const WORLD: &str = "recorder";
 const ASYNC_CALLS: u32 = 32;
-const START_TAKES_AT_MOST: Duration = Duration::from_secs(30);
-
-pub(crate) type Inbox = Receiver<Result<Message, PipeError>>;
-
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum StartError {
-    #[error("Chromium closed before it was ready. Is another recording still open?")]
-    Closed,
-    #[error("Chromium did not answer within {} seconds", START_TAKES_AT_MOST.as_secs())]
-    Silent,
-    #[error("Chromium has no tab to record")]
-    NoTab,
-    #[error("the settings can't be written for the page: {0}")]
-    Settings(serde_json::Error),
-    #[error(transparent)]
-    Pipe(#[from] PipeError),
-}
+/// As in `session.rs`, for Chromium.
+const LONGEST_BODY: u32 = 5_000_000;
 
 #[derive(Debug)]
-pub(crate) struct Page {
+pub(crate) struct Browser {
     commands: Commands<PipeWriter>,
-    session: SessionId,
+    script: String,
+    /// What the app sends is given to this program only up to this length.
+    longest_body: u32,
 }
 
-impl Page {
-    /// Prepares the first tab. Nothing is loaded before [`Page::open`].
-    pub(crate) fn prepare(to: PipeWriter, inbox: &Inbox, settings: &Settings) -> Result<(Self, Version), StartError> {
-        let mut commands = Commands::new(to);
-        let deadline = Instant::now().checked_add(START_TAKES_AT_MOST);
-        let version = ask(&mut commands, inbox, deadline, None, &GetVersion {})?;
-        let targets = ask(&mut commands, inbox, deadline, None, &GetTargets {})?.target_infos;
-        let tab = targets.into_iter().find(|target| target.kind == "page").ok_or(StartError::NoTab)?;
-        let attach = AttachToTarget { target_id: tab.target_id, flatten: true };
-        let session = ask(&mut commands, inbox, deadline, None, &attach)?.session_id;
+/// What runs in a target decides what it can be asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Runs {
+    Page,
+    Worker,
+}
 
-        macro_rules! ask_page {
-            ($command:expr) => {
-                ask(&mut commands, inbox, deadline, Some(&session), &$command)?
-            };
+impl Browser {
+    pub(crate) fn new(to: PipeWriter, settings: &Settings) -> Result<Self, serde_json::Error> {
+        let longest_body = match settings.app.data {
+            Data::MadeUp => LONGEST_BODY,
+            Data::MayBeReal => 0,
+        };
+        Ok(Self { commands: Commands::new(to), script: script(settings)?, longest_body })
+    }
+
+    /// Without a session the command goes to the browser itself.
+    pub(crate) fn send<C: Command>(&mut self, to: Option<&SessionId>, command: &C) -> Result<CommandId, PipeError> {
+        self.commands.send(to, command)
+    }
+
+    /// Closes Chromium.
+    pub(crate) fn close(&mut self) {
+        self.commands.close();
+    }
+
+    pub(crate) fn attach_to_all(&mut self, inside: Option<&SessionId>) -> Result<CommandId, PipeError> {
+        self.send(inside, &AttachToAll { auto_attach: true, wait_for_debugger_on_start: true, flatten: true })
+    }
+
+    /// Prepares a new target and then lets it run.
+    pub(crate) fn set_up(&mut self, session: &SessionId, runs: Runs) -> Result<Vec<CommandId>, PipeError> {
+        let to = Some(session);
+        let commands = &mut self.commands;
+        let mut sent = vec![
+            commands.send(to, &EnableRuntime {})?,
+            commands.send(to, &EnableNetwork { max_post_data_size: self.longest_body })?,
+            commands.send(to, &EnableDebugger {})?,
+            commands.send(to, &SkipAllPauses { skip: true })?,
+            commands.send(to, &SetAsyncCallStackDepth { max_depth: ASYNC_CALLS })?,
+        ];
+        if runs == Runs::Page {
+            sent.push(commands.send(to, &EnablePage {})?);
+            sent.push(commands.send(to, &AddBinding { name: "sendToRecorder", execution_context_name: WORLD })?);
+            sent.push(
+                commands.send(to, &AddScript { source: &self.script, world_name: WORLD, run_immediately: true })?,
+            );
         }
-        let _ = ask_page!(EnablePage {});
-        let _ = ask_page!(EnableRuntime {});
-        let _ = ask_page!(EnableNetwork { max_post_data_size: 0 });
-        let _ = ask_page!(EnableDebugger {});
-        let _ = ask_page!(SkipAllPauses { skip: true });
-        let _ = ask_page!(SetAsyncCallStackDepth { max_depth: ASYNC_CALLS });
-        let _ = ask_page!(AddBinding { name: "sendToRecorder", execution_context_name: WORLD });
-        let _ = ask_page!(AddScript { source: script(settings).map_err(StartError::Settings)?, world_name: WORLD });
-        Ok((Self { commands, session }, version))
+        sent.push(self.attach_to_all(to)?);
+        sent.push(self.send(to, &RunIfWaiting {})?);
+        Ok(sent)
     }
 
-    pub(crate) fn open(&mut self, url: &str) -> Result<CommandId, PipeError> {
-        self.send(&Navigate { url })
+    /// The app has replaced the page, and with it everything that the page script listens to.
+    pub(crate) fn restart(&mut self, script: &PageScript) -> Result<CommandId, PipeError> {
+        let context = script.context.clone();
+        let declaration = "() => recorder.start()";
+        self.send(
+            Some(&script.session),
+            &CallFunction { function_declaration: declaration, execution_context_id: context, arguments: Vec::new() },
+        )
     }
 
-    pub(crate) fn send<C: Command>(&mut self, command: &C) -> Result<CommandId, PipeError> {
-        self.commands.send(Some(&self.session), command)
-    }
-
-    pub(crate) fn tell(&mut self, context: &ContextId, message: &ToPage) -> Result<CommandId, PipeError> {
+    pub(crate) fn tell(&mut self, script: &PageScript, message: &ToPage) -> Result<CommandId, PipeError> {
         let value = serde_json::to_string(message)
             .map_err(|error| PipeError::Unreadable { what: "a message to the page".to_owned(), error })?;
-        self.send(&CallFunction {
-            function_declaration: "text => recorder.receive(text)",
-            execution_context_id: context.clone(),
-            arguments: vec![Argument { value }],
-        })
-    }
-
-    pub(crate) fn is(&self, session: &SessionId) -> bool {
-        self.session == *session
-    }
-}
-
-fn ask<C: Command>(
-    commands: &mut Commands<PipeWriter>,
-    inbox: &Inbox,
-    deadline: Option<Instant>,
-    session: Option<&SessionId>,
-    command: &C,
-) -> Result<C::Answer, StartError> {
-    let asked = commands.send(session, command).map_err(|error| match error {
-        PipeError::Broken(broken) if broken.kind() == io::ErrorKind::BrokenPipe => StartError::Closed,
-        error @ (PipeError::Broken(_) | PipeError::Unreadable { .. } | PipeError::Refused { .. }) => {
-            StartError::Pipe(error)
-        }
-    })?;
-    loop {
-        let left = deadline.map_or(Duration::ZERO, |end| end.saturating_duration_since(Instant::now()));
-        match inbox.recv_timeout(left) {
-            Ok(Ok(Message::Answer(id, answer))) if id == asked => return Ok(answer.to::<C>()?),
-            Ok(Ok(Message::Answer(..) | Message::Event(_))) => {}
-            Ok(Err(error)) => return Err(error.into()),
-            Err(RecvTimeoutError::Timeout) => return Err(StartError::Silent),
-            Err(RecvTimeoutError::Disconnected) => return Err(StartError::Closed),
-        }
+        self.send(
+            Some(&script.session),
+            &CallFunction {
+                function_declaration: "text => recorder.receive(text)",
+                execution_context_id: script.context.clone(),
+                arguments: vec![Argument { value }],
+            },
+        )
     }
 }
 
@@ -124,7 +111,9 @@ fn script(settings: &Settings) -> Result<String, serde_json::Error> {
         name_attribute: settings.app.name_attribute.clone(),
     };
     let text = serde_json::to_string(&serde_json::to_string(&for_page)?)?;
-    Ok(format!("const recorderSettings = {text};\n{SCRIPT}"))
+    // A tab that the app opens begins as an empty page and can keep that window for its address,
+    // so the script can meet itself there.
+    Ok(format!("var recorder;\nif (!recorder) {{\nconst recorderSettings = {text};\n{SCRIPT}}}"))
 }
 
 pub(crate) const fn words(data: Data) -> WordsAre {

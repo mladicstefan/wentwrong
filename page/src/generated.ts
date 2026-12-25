@@ -20,7 +20,7 @@ export type MarkNumber = number;
 
 export type Place = "recorded" | "elsewhere";
 
-export type ToPage = { "kind": "open-popup", mark: MarkNumber, place: Place, words: WordsAre, } | { "kind": "saved", folder: string, } | { "kind": "not-saved", because: string, };
+export type ToPage = { "kind": "open-popup", mark: MarkNumber, place: Place, words: WordsAre, } | { "kind": "saved", folder: string, } | { "kind": "not-saved", because: string, } | { "kind": "popup-closed", };
 
 export type Millis = number;
 
@@ -28,7 +28,15 @@ export type Secrets = "hidden" | "readable" | "unknown";
 
 export type Description = string;
 
+export type FieldNumber = number;
+
+export type TypedBy = "value" | "keys";
+
+export type TypedText = string;
+
 export type Words = { "is": "recorded", text: string, } | { "is": "left-out", };
+
+export type Bounds = { x: number, y: number, width: number, height: number, };
 
 export type Element = { 
 /**
@@ -36,9 +44,14 @@ export type Element = {
  */
 id: string | null, role: string, name: Words, 
 /**
- * Its place in the page, as a CSS selector.
+ * Its place in the page, as a CSS selector. ` >>> ` goes into a frame or a component.
+ * It begins with `?` inside a frame whose own page can't be seen.
  */
-path: string, };
+path: string, 
+/**
+ * `None` for a secret field, because some grow with their text.
+ */
+bounds: Bounds | null, };
 
 export type HeldKey = "alt" | "control" | "meta" | "shift";
 
@@ -52,4 +65,4 @@ export type Input = { "input": "pointer-move", x: number, y: number, } | { "inpu
 
 export type TimedInput = { at: Millis, input: Input, };
 
-export type FromPage = { "kind": "inputs", inputs: Array<TimedInput>, } | { "kind": "mark-asked", at: Millis, secrets: Secrets, } | { "kind": "described", text: Description, } | { "kind": "cancelled", };
+export type FromPage = { "kind": "inputs", inputs: Array<TimedInput>, } | { "kind": "mark-asked", at: Millis, secrets: Secrets, } | { "kind": "described", text: Description, } | { "kind": "cancelled", } | { "kind": "secret-typed", field: FieldNumber, by: TypedBy, text: TypedText, } | { "kind": "secret-unseen", } | { "kind": "closed", };

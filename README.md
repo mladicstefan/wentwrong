@@ -11,7 +11,7 @@ cd ../msai-frontend                         # the folder of your app
 msai-bug-recorder http://localhost:3100
 ```
 
-A Chromium window opens and records only this address. Close it to stop. If Chromium has another name than `chromium`, set `CHROMIUM` to its path.
+A Chromium window opens and records only this address, in every tab, frame and worker. Close it to stop. If Chromium has another name than `chromium`, set `CHROMIUM` to its path.
 
 | Key | Does |
 | :--- | :--- |
@@ -20,7 +20,7 @@ A Chromium window opens and records only this address. Close it to stop. If Chro
 | Esc | Cancels |
 
 ## Settings
-Typed text, page text, screenshots and server answers are left out unless `recorder.toml` in the app's folder says that all data is made up. Password, one-time code and card fields are never recorded.
+Typed text, page text, screenshots, what the app sends and what the server answers are left out unless `recorder.toml` in the app's folder says that all data is made up. Password, one-time code and card fields, logins and cookies are never recorded.
 
 ```toml
 data = "made-up"                  # only if the app shows no real customers
