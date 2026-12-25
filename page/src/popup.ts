@@ -140,6 +140,10 @@ export const openPopup = (opened: Opened, closed: () => void): Popup => {
     host.remove();
     // Chromium gives the focus back, but not to a frame, and in a field no key would write until the next click.
     selection?.removeAllRanges();
+    // Without this a visible window shows no caret and takes no text. Headless Chromium, so our tests, does not show it.
+    if (focused instanceof HTMLElement) {
+      focused.blur();
+    }
     focusOn(focused);
     // A field keeps its own.
     if (range !== undefined && !(focused !== null && "value" in focused)) {

@@ -219,6 +219,9 @@ var recorder = (() => {
       dialog.close();
       host.remove();
       selection?.removeAllRanges();
+      if (focused2 instanceof HTMLElement) {
+        focused2.blur();
+      }
       focusOn(focused2);
       if (range !== void 0 && !(focused2 !== null && "value" in focused2)) {
         const { startContainer, startOffset, endContainer, endOffset } = range;
