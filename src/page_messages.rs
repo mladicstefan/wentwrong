@@ -2,6 +2,7 @@
 //! `page/src/generated.ts` is written from it, and a test fails when the two differ.
 
 use crate::address::Origin;
+use crate::reading::Line;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -63,7 +64,7 @@ pub(crate) enum ToPage {
 }
 
 /// Whether the open page belongs to the recording.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Place {
@@ -72,10 +73,17 @@ pub(crate) enum Place {
 }
 
 /// The first press of F9 in a recording is 1.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(transparent)]
 pub(crate) struct MarkNumber(pub(crate) u32);
+
+impl MarkNumber {
+    /// Where a recording keeps what was saved with it.
+    pub(crate) fn folder(self) -> String {
+        format!("event-{}", self.0)
+    }
+}
 
 #[derive(Debug, PartialEq, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -108,6 +116,19 @@ impl FromPage {
     pub(crate) fn parse(text: &str) -> Result<Self, serde_json::Error> {
         serde_json::from_str(text)
     }
+}
+
+/// A line of a recording. Most of what it can hold is defined here, so it is parsed here too.
+pub(crate) fn parse_line(text: &str) -> Result<Line, serde_json::Error> {
+    serde_json::from_str(text)
+}
+
+/// When a line of a recording happened, read without the rest of it. It stands behind the number.
+pub(crate) fn time_of_line(text: &str) -> Option<Millis> {
+    let (_, from_time) = text.split_once(",\"at\":")?;
+    let (time, _) = from_time.split_once(',')?;
+    let Ok(time) = time.parse() else { return None };
+    Some(Millis(time))
 }
 
 /// Each page script counts the secret fields it has seen.
@@ -152,7 +173,7 @@ pub(crate) enum Secrets {
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(try_from = "String")]
-pub(crate) struct Description(String);
+pub(crate) struct Description(pub(crate) String);
 
 impl TryFrom<String> for Description {
     type Error = &'static str;
@@ -210,7 +231,7 @@ pub(crate) enum Pointer {
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(transparent)]
-pub(crate) struct Held(Vec<HeldKey>);
+pub(crate) struct Held(pub(crate) Vec<HeldKey>);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -259,12 +280,12 @@ pub(crate) enum Words {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Element {
     /// The app's own name for it.
-    id: Option<String>,
-    role: String,
-    name: Words,
+    pub(crate) id: Option<String>,
+    pub(crate) role: String,
+    pub(crate) name: Words,
     /// Its place in the page, as a CSS selector. ` >>> ` goes into a frame or a component.
     /// It begins with `?` inside a frame whose own page can't be seen.
-    path: String,
+    pub(crate) path: String,
     /// `None` for a secret field, because some grow with their text.
     bounds: Option<Bounds>,
 }
