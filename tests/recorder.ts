@@ -2,7 +2,7 @@
 import { type App, startApp } from "./app.ts";
 import assert from "node:assert/strict";
 import { type Browser, type CDPSession, type Page, chromium } from "playwright-core";
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { gunzipSync } from "node:zlib";
 import { once } from "node:events";
@@ -80,6 +80,21 @@ export const readScreen = async (devtools: CDPSession): Promise<string[]> => {
     .map((node) => `${String(node.role?.value)}: ${String(node.name?.value)}`);
 };
 
+/** `show` must understand every line that the recorder writes. */
+const checkReader = async (state: string): Promise<void> => {
+  const recordings = path.join(state, "recordings");
+  const [recording = ""] = await readdir(recordings);
+  const saved = await readdir(path.join(recordings, recording));
+  const mark = saved.find((name) => name.startsWith("event-"))?.slice("event-".length);
+  if (mark !== undefined) {
+    const options = ["show", mark, "--before", "9999s"];
+    const env = { ...process.env, XDG_STATE_HOME: path.dirname(state) };
+    const { stdout } = spawnSync(PROGRAM, options, { env, encoding: "utf8" });
+    assert.match(stdout, /^event-/u);
+    assert.doesNotMatch(stdout, /can't read/u);
+  }
+};
+
 export const startRecorder = async (url: string, settings: string): Promise<Recorder> => {
   const folder = await mkdtemp(path.join(tmpdir(), "recorder-"));
   await writeFile(path.join(folder, "recorder.toml"), settings);
@@ -134,6 +149,7 @@ export const startRecorder = async (url: string, settings: string): Promise<Reco
         await ended;
       }
       assert.equal(program.exitCode, 0);
+      await checkReader(state);
       await rm(folder, { recursive: true });
     },
   };

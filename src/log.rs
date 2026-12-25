@@ -5,7 +5,7 @@ use crate::address::{Address, Data};
 use crate::chromium::{Ignored, StackTrace};
 use crate::page_messages::{Description, Input, MarkNumber, Millis, Place, Words};
 use crate::privacy::Privacy;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
@@ -14,19 +14,19 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const KEPT_FOR: Duration = Duration::from_hours(14 * 24);
-const FILE: &str = "recording.jsonl";
+pub(crate) const FILE: &str = "recording.jsonl";
 
 /// The place of an event in its recording. It never changes, so a report or a replay can name an event by it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
-pub(crate) struct EventId(u64);
+pub(crate) struct EventId(pub(crate) u64);
 
 /// The first tab is 1.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub(crate) struct TabNumber(pub(crate) u32);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub(crate) struct WorkerNumber(pub(crate) u32);
 
@@ -315,8 +315,7 @@ impl Recording {
     }
 
     pub(crate) fn mark_folder(&self, mark: MarkNumber) -> PathBuf {
-        let MarkNumber(number) = mark;
-        self.folder.join(format!("event-{number}"))
+        self.folder.join(mark.folder())
     }
 
     pub(crate) fn part_file(&self, mark: MarkNumber, part: PartName) -> io::Result<File> {
