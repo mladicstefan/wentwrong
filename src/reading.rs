@@ -269,15 +269,18 @@ fn find_mark(text: &str, whole: bool, mark: MarkNumber, time: Before) -> Option<
     }
     found.before.sort_by(|one, other| one.at.0.total_cmp(&other.at.0).then(one.id.cmp(&other.id)));
 
-    let added = format!("\"adds_to\":{number}");
-    for line in text.get(start..)?.lines().filter(|line| line.contains(&hint) || line.contains(&added)) {
+    for line in
+        text.get(start..)?.lines().filter(|line| line.contains(&hint) || line.contains("\"kind\":\"described\""))
+    {
         let Ok(line) = parse_line(line) else { continue };
         if let Event::Described { mark: of, text, adds_to } = line.event {
             if of == mark {
                 found.description = Some(text);
                 found.adds_to = adds_to;
-            } else if adds_to == Some(mark) {
-                found.added.push(of);
+            } else {
+                // After "Not saved" the same mark is described again. The last words count.
+                found.added.retain(|added| *added != of);
+                found.added.extend(adds_to.filter(|event| *event == mark).map(|_| of));
             }
         } else if let Event::Evidence { mark: of, parts } = line.event {
             found.parts = if of == mark { parts } else { found.parts };
