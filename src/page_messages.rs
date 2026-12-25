@@ -123,6 +123,14 @@ pub(crate) fn parse_line(text: &str) -> Result<Line, serde_json::Error> {
     serde_json::from_str(text)
 }
 
+/// When a line of a recording happened, read without the rest of it. It stands behind the number.
+pub(crate) fn time_of_line(text: &str) -> Option<Millis> {
+    let (_, from_time) = text.split_once(",\"at\":")?;
+    let (time, _) = from_time.split_once(',')?;
+    let Ok(time) = time.parse() else { return None };
+    Some(Millis(time))
+}
+
 /// Each page script counts the secret fields it has seen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]

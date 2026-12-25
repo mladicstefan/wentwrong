@@ -39,6 +39,7 @@ Measured on MSAI in Chromium without a visible window, on a busy cloud machine. 
 | Your text, versions of app and browser, window size | None | Under 1 KB |
 
 - The async part matters: without it a test error showed 2 steps, with it also the function that waited and the click that began it.
+- `msai-bug-recorder show 1` tells an AI what happened before event 1 in short lines, not in raw JSON ([RECORDING.md](RECORDING.md#reading-it)).
 - Everything goes into one log file per recording, each event with its own ID, and F9 adds event 1, 2, 3 to it ([RECORDING.md](RECORDING.md)). Only the trace stays in memory until F9: its last 64 MB, which held 19 seconds on MSAI. Collecting it runs while you type your text.
 - **Left out:** video (the replay shows the same), memory snapshots (large, and they hold everything the page knows), cookies, storage.
 
@@ -75,6 +76,7 @@ MSAI can show real customers once a real system is connected. Use `made-up` only
 | The popup never triggers the app, and the app never sees its keys | Test in a real browser |
 | Sending once starts at most one worker | Test: send twice, stop the program in between |
 | A report that was sent is on disk before a worker starts | Test: the worker can't start |
+| What `show` prints leaves nothing out silently, whatever the size of the recording | Test: every line of the time asked for is told or counted |
 | A report says what is missing or cut off | Type: every part is "recorded", "left out" or "failed, because" |
 | The worker never commits, pushes or merges by itself | Its instructions, and a test with a planted bug. Claude Code's own permission rules back it up |
 

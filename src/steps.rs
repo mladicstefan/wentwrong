@@ -14,11 +14,11 @@ const NEAR: f64 = 3.0;
 pub(crate) enum Step {
     Mouse { from: Spot, to: Spot },
     Wheel,
-    Scroll { what: String, from: Spot, to: Spot },
-    Press { what: String, at: Spot },
-    Click { what: String, at: Spot },
-    Release { what: String, at: Spot },
-    Typed { what: String, text: String },
+    Scroll { what: Control, from: Spot, to: Spot },
+    Press { what: Control, at: Spot, button: i8 },
+    Click { what: Control, at: Spot, button: i8 },
+    Release { what: Control, at: Spot, button: i8 },
+    Typed { what: Control, text: String },
     Other(String),
 }
 
@@ -42,10 +42,10 @@ impl Step {
             (Self::Typed { what, text }, Self::Typed { what: same, text: more }) if *what == same => {
                 text.push_str(&more);
             }
-            (Self::Press { what, at }, Self::Release { what: same, at: end })
-                if *what == same && (at.0 - end.0).abs() < NEAR && (at.1 - end.1).abs() < NEAR =>
+            (Self::Press { what, at, button }, Self::Release { what: same, at: end, button: other })
+                if *what == same && *button == other && (at.0 - end.0).abs() < NEAR && (at.1 - end.1).abs() < NEAR =>
             {
-                *self = Self::Click { what: same, at: *at };
+                *self = Self::Click { what: same, at: *at, button: other };
             }
             (_, next) => return Some(next),
         }
@@ -57,14 +57,28 @@ impl fmt::Display for Step {
     fn fmt(&self, to: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Mouse { from, to: end } => write!(to, "mouse {from} to {end}"),
-            Self::Wheel => write!(to, "wheel, nothing scrolled"),
+            Self::Wheel => write!(to, "wheel"),
+            Self::Scroll { what, from, to: end } if from == end => write!(to, "scroll {what} to {end}"),
             Self::Scroll { what, from, to: end } => write!(to, "scroll {what} {from} to {end}"),
-            Self::Press { what, at } => write!(to, "press {at} {what}"),
-            Self::Click { what, at } => write!(to, "click {at} {what}"),
-            Self::Release { what, at } => write!(to, "release {at} {what}"),
+            Self::Press { what, at, button } => write!(to, "{}press {at} {what}", side(*button)),
+            Self::Click { what, at, button } => write!(to, "{}click {at} {what}", side(*button)),
+            Self::Release { what, at, button } => write!(to, "{}release {at} {what}", side(*button)),
             Self::Typed { what, text } => write!(to, "type \"{text}\" in {what}"),
             Self::Other(text) => to.write_str(text),
         }
+    }
+}
+
+/// Two controls can have the same name, but never the same path at the same time.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Control {
+    path: String,
+    name: String,
+}
+
+impl fmt::Display for Control {
+    fn fmt(&self, to: &mut fmt::Formatter<'_>) -> fmt::Result {
+        to.write_str(&self.name)
     }
 }
 
@@ -80,8 +94,12 @@ pub(crate) enum Becomes {
 pub(crate) fn step_of(input: &Input) -> Becomes {
     let step = match input {
         Input::PointerMove { x, y } => Step::Mouse { from: Spot(*x, *y), to: Spot(*x, *y) },
-        Input::PointerDown { x, y, element, .. } => Step::Press { what: label(element), at: Spot(*x, *y) },
-        Input::PointerUp { x, y, element, .. } => Step::Release { what: label(element), at: Spot(*x, *y) },
+        Input::PointerDown { x, y, element, button, .. } => {
+            Step::Press { what: label(element), at: Spot(*x, *y), button: *button }
+        }
+        Input::PointerUp { x, y, element, button, .. } => {
+            Step::Release { what: label(element), at: Spot(*x, *y), button: *button }
+        }
         Input::PointerCancel { .. } => Step::Other("press ended by the browser".to_owned()),
         Input::Wheel { .. } => Step::Wheel,
         Input::Scroll { left, top, element } => {
@@ -91,9 +109,10 @@ pub(crate) fn step_of(input: &Input) -> Becomes {
             let what = label(element);
             let with = held.0.iter().fold(String::new(), |with, key| format!("{with}{key:?}+"));
             match key {
-                Key::Named { name, .. } if matches!(name.as_str(), "Shift" | "Control" | "Alt" | "Meta") => {
-                    return Becomes::LeftOut("key presses of Shift, Control, Alt or Meta alone".to_owned());
+                Key::Named { name, .. } if name == "Shift" => {
+                    return Becomes::LeftOut("presses of Shift".to_owned());
                 }
+                Key::Named { name, .. } if with == format!("{name}+") => Step::Other(format!("key {name} in {what}")),
                 Key::Named { name, .. } => Step::Other(format!("key {with}{name} in {what}")),
                 Key::Text { text, .. } if with.is_empty() || with == "Shift+" => {
                     Step::Typed { what, text: text.clone() }
@@ -111,15 +130,25 @@ pub(crate) fn step_of(input: &Input) -> Becomes {
 }
 
 /// The app's own name for a control, or what a user would call it.
-fn label(element: &Element) -> String {
+fn label(element: &Element) -> Control {
     let own = element.id.as_ref().map(|id| shortened(id, NAME));
-    match &element.name {
+    let name = match &element.name {
         Words::Recorded { text } if !text.is_empty() => {
             format!("{} {}", own.as_ref().unwrap_or(&element.role), quoted(text, NAME))
         }
         Words::Recorded { .. } | Words::LeftOut {} => {
             own.unwrap_or_else(|| format!("{} {}", element.role, element.path))
         }
+    };
+    Control { path: element.path.clone(), name }
+}
+
+const fn side(button: i8) -> &'static str {
+    match button {
+        0 => "",
+        1 => "middle ",
+        2 => "right ",
+        _ => "side ",
     }
 }
 
@@ -131,7 +160,7 @@ pub(crate) fn words(words: &Words) -> String {
 }
 
 pub(crate) fn quoted(text: &str, longest: usize) -> String {
-    format!("\"{}\"", shortened(text, longest))
+    format!("\"{}\"", shortened(text, longest).replace('\\', r"\\").replace('"', "\\\""))
 }
 
 pub(crate) fn shortened(text: &str, longest: usize) -> String {
@@ -151,7 +180,7 @@ mod tests {
         let mut steps: Vec<Step> = Vec::new();
         for input in inputs {
             let element = |id| {
-                format!(r#""element":{{"id":"{id}","role":"","name":{{"is":"left-out"}},"path":"","bounds":null}}"#)
+                format!(r#""element":{{"id":"{id}","role":"","name":{{"is":"left-out"}},"path":"{id}","bounds":null}}"#)
             };
             let input = input.replace("#a", &element("a")).replace("#b", &element("b"));
             let line = parse_line(&format!(r#"{{"id":1,"at":1,"event":{{"kind":"input","input":{input}}}}}"#)).unwrap();
@@ -169,16 +198,20 @@ mod tests {
             format!(r#""key-down","key":{{"is":"text","text":"{text}","code":""}},"held":[{held}],#a"#)
         };
         let [small, big, all] = [key("a", ""), key("B", r#""shift""#), key("a", r#""control""#)];
+        let same_name = r#""element":{"id":"a","role":"","name":{"is":"left-out"},"path":"elsewhere","bounds":null}"#;
         let said = steps(&[
             r#""pointer-move","x":1,"y":1"#,
             r#""pointer-move","x":5,"y":6"#,
             r#""pointer-down","x":5,"y":6,"button":0,"pointer":"mouse",#a"#,
             r#""pointer-up","x":6,"y":6,"button":0,"pointer":"mouse",#a"#,
+            r#""pointer-down","x":5,"y":6,"button":2,"pointer":"mouse",#a"#,
+            r#""pointer-up","x":6,"y":6,"button":2,"pointer":"mouse",#a"#,
             r#""pointer-down","x":5,"y":6,"button":0,"pointer":"mouse",#a"#,
             r#""pointer-move","x":90,"y":6"#,
             r#""pointer-up","x":90,"y":6,"button":0,"pointer":"mouse",#b"#,
             &small,
             &big,
+            &small.replace("#a", same_name),
             r#""key-down","key":{"is":"secret"},"held":[],#a"#,
             &all,
             r#""wheel","x":1,"y":1,"right":0,"down":9,"held":[]"#,
@@ -190,14 +223,16 @@ mod tests {
         let expected = [
             "mouse 1,1 to 5,6",
             "click 5,6 a",
+            "right click 5,6 a",
             "press 5,6 a",
             "mouse 90,6 to 90,6",
             "release 90,6 b",
             "type \"aB\" in a",
+            "type \"a\" in a",
             "type a secret in a",
             "key Control+a in a",
             "scroll a 0,10 to 0,30",
-            "scroll b 0,5 to 0,5",
+            "scroll b to 0,5",
         ];
         assert_eq!(said, expected);
     }

@@ -1,7 +1,7 @@
 //! Finds a place in a recording. The file can be large, so it is read from its end, and only as far as needed.
 
 use crate::log::{self, EventId, TabNumber, WorkerNumber};
-use crate::page_messages::{Description, Input, MarkNumber, Millis, Place, Words, parse_line};
+use crate::page_messages::{Description, Input, MarkNumber, Millis, Place, Words, parse_line, time_of_line};
 use crate::settings::{Before, Source};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -11,9 +11,6 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 const FIRST_PIECE: u64 = 4 * 1024 * 1024;
-/// The recorder writes a line when it hears of something, so a line can come after a later one.
-const LATEST: f64 = 5_000.0;
-
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ReadError {
     #[error("there is no recording in {0}")]
@@ -79,8 +76,21 @@ pub(crate) enum Value {
     Text(String),
     Number(f64),
     Truth(bool),
-    /// An object or a list.
-    Other(IgnoredAny),
+    /// An object or a list, as Chromium sums it up.
+    Object {
+        subtype: Option<String>,
+        description: String,
+        overflow: bool,
+        properties: Vec<Property>,
+    },
+    /// `null`, or something that this version doesn't know.
+    Other(Option<IgnoredAny>),
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Property {
+    pub(crate) name: String,
+    pub(crate) value: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -226,7 +236,7 @@ fn find_mark(text: &str, whole: bool, mark: MarkNumber, time: Before) -> Option<
         matches!(line.event, Event::Mark { mark, .. } if mark == MarkNumber(number)).then_some((start, line))
     })?;
     let Event::Mark { place, .. } = line.event else { return None };
-    let Millis(now) = line.at;
+    let (id, Millis(now)) = (line.id, line.at);
     let mut found = Found {
         at: line.at,
         place,
@@ -240,31 +250,21 @@ fn find_mark(text: &str, whole: bool, mark: MarkNumber, time: Before) -> Option<
     };
 
     let Before(time) = time;
-    let mut covered = whole;
-    let (earlier, later) = text.split_at_checked(start)?;
-    for line in earlier.lines().rev() {
+    for line in text.lines() {
+        // A page that hangs tells of its input much later, so a line can stand far from its time.
+        if time_of_line(line).is_some_and(|Millis(at)| at < now - time || at > now) {
+            continue;
+        }
         match parse_line(line) {
-            Ok(Line { at: Millis(at), .. }) if at < now - time - LATEST => {
-                covered = true;
-                break;
-            }
-            Ok(line) => found.before.push(line),
+            Ok(line) if line.id != id => found.before.push(line),
+            Ok(_) => {}
             Err(_) => found.unreadable = found.unreadable.saturating_add(1),
         }
     }
-    // The mark itself is the first.
-    let later = later.lines().skip(1);
-    for line in later.flat_map(parse_line).take_while(|line| line.at <= Millis(now + LATEST)) {
-        found.before.push(line);
-    }
-    found.before.retain(|line| (now - time..=now).contains(&line.at.0));
     found.before.sort_by(|one, other| one.at.0.total_cmp(&other.at.0).then(one.id.cmp(&other.id)));
 
     for line in text.get(start..)?.lines().filter(|line| line.contains(&hint)) {
-        let Ok(line) = parse_line(line) else {
-            found.unreadable = found.unreadable.saturating_add(1);
-            continue;
-        };
+        let Ok(line) = parse_line(line) else { continue };
         if let Event::Described { mark: of, text } = line.event {
             found.description = (of == mark).then_some(text).or(found.description);
         } else if let Event::Evidence { mark: of, parts } = line.event {
@@ -273,9 +273,15 @@ fn find_mark(text: &str, whole: bool, mark: MarkNumber, time: Before) -> Option<
             found.dropped = (of == mark).then_some(because).or(found.dropped);
         }
     }
+    let earlier = text.get(..start)?;
     let addresses = earlier.lines().rev().filter(|line| line.contains("\"kind\":\"address\"")).flat_map(parse_line);
     found.address = addresses
         .filter(|line| line.tab == found.tab)
         .find_map(|line| if let Event::Address { address } = line.event { Some(address) } else { None });
-    (covered && (whole || found.address.is_some())).then_some(found)
+    // Enough if the first half is all older. Something that belongs here would have to be written before that.
+    let half = text.get(..text.floor_char_boundary(text.len().div_euclid(2)))?;
+    let mut old = half.lines().filter_map(time_of_line).peekable();
+    let covered = old.peek().is_some() && old.all(|Millis(at)| at < now - time);
+    let placed = found.address.is_some() || place == Place::Elsewhere;
+    (whole || (covered && placed)).then_some(found)
 }

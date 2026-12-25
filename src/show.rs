@@ -3,7 +3,7 @@
 
 use crate::log::{EventId, TabNumber, WorkerNumber};
 use crate::page_messages::Place;
-use crate::reading::{self, Argument, Body, Event, Found, Line, Part, ReadError, Stack, Value};
+use crate::reading::{self, Argument, Body, Event, Found, Line, Part, Property, ReadError, Stack, Value};
 use crate::settings::{Before, Question};
 use crate::steps::{Becomes, LONG, NAME, Step, quoted, shortened, step_of, words};
 use std::collections::BTreeMap;
@@ -14,7 +14,7 @@ const WHOLE: usize = 1000;
 
 pub(crate) fn answer(question: Question, folder: &Path) -> Result<String, ReadError> {
     match question {
-        Question::WholeLine(id) => reading::whole_line(folder, id),
+        Question::WholeLine(id) => Ok(plain_json(&reading::whole_line(folder, id)?)),
         Question::Before { mark, time } => {
             let found = reading::before_mark(folder, mark, time)?;
             let Before(time) = time;
@@ -51,7 +51,9 @@ fn heading(found: &Found) -> String {
 /// What came back for a request in the same time.
 #[derive(Debug, Default)]
 struct Outcome {
+    asked: f64,
     status: Option<u16>,
+    failed: bool,
     /// In the order in which it came.
     words: Vec<String>,
 }
@@ -117,21 +119,17 @@ fn story(found: &Found) -> String {
 
 /// By the number of the request. Only for requests in `lines`.
 fn outcomes(lines: &[Line]) -> BTreeMap<EventId, Outcome> {
-    let mut all: BTreeMap<EventId, Outcome> = BTreeMap::new();
-    let mut asked: BTreeMap<EventId, f64> = BTreeMap::new();
-    for line in lines {
-        if let Event::Request { .. } = line.event {
-            let _ = asked.insert(line.id, line.at.0);
-            let _ = all.insert(line.id, Outcome::default());
-        }
-    }
+    let requests = lines.iter().filter(|line| matches!(line.event, Event::Request { .. }));
+    let start = |line: &Line| (line.id, Outcome { asked: line.at.0, ..Outcome::default() });
+    let mut all: BTreeMap<EventId, Outcome> = requests.map(start).collect();
     for line in lines {
         let Some((request, words)) = reply(line) else { continue };
-        let (Some(outcome), Some(start)) = (all.get_mut(&request), asked.get(&request)) else { continue };
+        let Some(outcome) = all.get_mut(&request) else { continue };
         if let Event::Answer { status, .. } = line.event {
             outcome.status = Some(status);
         }
-        outcome.words.push(format!("{words} after {:.0} ms", line.at.0 - start));
+        outcome.failed |= matches!(line.event, Event::RequestFailed { .. });
+        outcome.words.push(format!("{words} after {:.0} ms", line.at.0 - outcome.asked));
     }
     all
 }
@@ -179,16 +177,15 @@ impl Story<'_> {
             Event::Input(input) => step_of(input),
             Event::Request { method, address, of, stack } => {
                 let kind = of.as_deref().unwrap_or("request");
-                let outcome = self.outcomes.get(&line.id);
-                let status = outcome.and_then(|outcome| outcome.status);
-                if matches!(kind, "Script" | "Stylesheet" | "Font" | "Image")
-                    && status.is_some_and(|status| status < 400)
-                {
-                    return Becomes::LeftOut("scripts, styles, fonts and images loaded without error".to_owned());
+                // Every request in this story has one.
+                let Some(outcome) = self.outcomes.get(&line.id) else { return Becomes::Told };
+                let failed = outcome.failed || outcome.status.is_some_and(|status| status >= 400);
+                let answered = outcome.failed || outcome.status.is_some();
+                if answered && !failed && matches!(kind, "Script" | "Stylesheet" | "Font" | "Image") {
+                    return Becomes::LeftOut("scripts, styles, fonts and images answered without error".to_owned());
                 }
-                let words = outcome.map(|outcome| outcome.words.join(", ")).filter(|words| !words.is_empty());
-                let words = words.unwrap_or_else(|| "no answer yet".to_owned());
-                let failed = words.contains("FAILED") || status.is_some_and(|status| status >= 400);
+                let none = (!answered).then(|| "no answer recorded before F9".to_owned());
+                let words = outcome.words.iter().cloned().chain(none).collect::<Vec<_>>().join(", ");
                 let stack = stack.as_ref().filter(|_| failed).map_or_else(String::new, |stack| self.calls(stack, 1));
                 other(format!("{method} {} ({kind}) {words}{stack}", self.address(address)))
             }
@@ -255,7 +252,20 @@ fn argument(argument: &Argument) -> String {
         Argument::Recorded { value: Value::Text(text) } | Argument::Described { text } => quoted(text, LONG),
         Argument::Recorded { value: Value::Number(number) } => number.to_string(),
         Argument::Recorded { value: Value::Truth(truth) } => truth.to_string(),
-        Argument::Recorded { value: Value::Other(_) } => "(an object)".to_owned(),
+        Argument::Recorded { value: Value::Other(None) } => "null".to_owned(),
+        Argument::Recorded { value: Value::Other(Some(_)) } => "(something unknown)".to_owned(),
+        // An error, date or element says enough by itself.
+        Argument::Recorded { value: Value::Object { subtype: Some(kind), description, .. } } if kind != "array" => {
+            quoted(description, LONG)
+        }
+        Argument::Recorded { value: Value::Object { description, overflow, properties, .. } } => {
+            let value = |property: &Property| {
+                format!("{}: {}", property.name, property.value.as_deref().unwrap_or("(unknown)"))
+            };
+            let more = overflow.then(|| "…".to_owned());
+            let inside: Vec<String> = properties.iter().map(value).chain(more).collect();
+            quoted(&format!("{description} {{{}}}", inside.join(", ")), LONG)
+        }
         Argument::LeftOut => "(left out)".to_owned(),
     }
 }
@@ -279,6 +289,21 @@ fn site_of(address: &str) -> Option<&str> {
     address.get(..end)
 }
 
+/// The same JSON, but no character in it steers the terminal.
+fn plain_json(line: &str) -> String {
+    let mut json = String::with_capacity(line.len());
+    for character in line.chars() {
+        if character.is_ascii() && character != '\u{7f}' || character.escape_debug().len() == 1 {
+            json.push(character);
+        } else {
+            for unit in character.encode_utf16(&mut [0; 2]) {
+                json.extend(["\\u", &format!("{unit:04x}")]);
+            }
+        }
+    }
+    json
+}
+
 /// The app's texts can hold anything. None of it may begin a new line or steer the terminal.
 fn one_line(text: &str) -> String {
     let mut line = String::with_capacity(text.len());
@@ -294,7 +319,7 @@ fn one_line(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::answer;
+    use super::{answer, plain_json};
     use crate::page_messages::MarkNumber;
     use crate::settings::{Before, Question};
     use std::{env, fs, process};
@@ -328,13 +353,26 @@ mod tests {
             (13_000, r#""request","method":"POST","address":"http://a.example/pay","of":"Fetch","stack":null"#),
             (13_040, r#""request-failed","request":5,"because":"no route""#),
             (14_000, r#""answer","request":2,"status":500"#),
+            (14_100, r#""request","method":"GET","address":"http://b.example/y.js","of":"Script","stack":null"#),
+            (14_110, r#""answer","request":8,"status":200"#),
+            (14_120, r#""request-failed","request":8,"because":"cut off""#),
+            (14_200, r#""request","method":"POST","address":"http://a.example/late","of":"Fetch","stack":null"#),
+            (14_200, r#""request-body","request":11,"body":{"is":"text","text":"abc"}"#),
             (15_000, r#""something-new","mark":1"#),
+            // Written behind lines that are much newer: the page had been hanging.
+            (2_000, r#""problem","because":"MUCH-TOO-EARLY""#),
             (17_000, r#""problem","because":"twice""#),
             (17_100, r#""problem","because":"twice""#),
             (30_000, r#""mark","mark":11,"place":"recorded""#),
             MARK,
+            (20_500, r#""answer","request":11,"status":200"#),
+            (90_000, r#""problem","because":"TOO-LATE""#),
             (16_000, r#""problem","because":"HEARD-LATE""#),
-            (20_500, r#""problem","because":"TOO-LATE""#),
+            (16_100, r#""something-new""#),
+            (
+                16_200,
+                r#""console","level":"error","arguments":[{"is":"recorded","value":null},{"is":"recorded","value":{"type":"object","subtype":"error","description":"TypeError: boom","overflow":false,"properties":[{"name":"message","type":"string","value":"boom"}]}},{"is":"recorded","value":{"type":"object","description":"Object","overflow":true,"properties":[{"name":"a","type":"string","value":"\"1"}]}}],"stack":null"#,
+            ),
             DESCRIBED,
         ];
         let expected = r#"event-1 "Wrong total" on http://a.example/orders
@@ -342,9 +380,12 @@ recording: FOLDER
 last 10 s, times count from F9:
 -7.0s #5 POST /pay (Fetch) FAILED: no route after 40 ms
 -6.0s #7 request #2: 500, answer #7
--4.0s #13 the recorder could not do something: HEARD-LATE
--3.0s #9 the recorder could not do something: twice (2 times)
-not shown: 1 lines that this version can't read, 1 scripts, styles, fonts and images loaded without error
+-5.9s #8 GET http://b.example/y.js (Script) 200, answer #9 after 10 ms, FAILED: cut off after 20 ms
+-5.8s #11 POST /late (Fetch) sent #12 3 characters after 0 ms, no answer recorded before F9
+-4.0s #21 the recorder could not do something: HEARD-LATE
+-3.8s #23 console error null "TypeError: boom" "Object {a: \"1, …}"
+-3.0s #15 the recorder could not do something: twice (2 times)
+not shown: 2 lines that this version can't read, 1 scripts, styles, fonts and images answered without error
 "#;
         // The end of the last line was lost in a crash.
         let said = told("all", &events, r#"{"id":99,"at":19"#);
@@ -378,6 +419,8 @@ not shown: 1 lines that this version can't read, 1 scripts, styles, fonts and im
         let click = format!(r#""input","input":"scroll","left":0,"top":0,"element":{element}"#);
         let said = told("evil", &[PAGE, (15_000, evil), (16_000, &click), MARK], "");
         assert_eq!(said.lines().count(), 6, "{said}");
+        let line = plain_json("{\"a\":\"é\u{9b}\u{202e}\u{7f}\u{e0001}\"}");
+        assert_eq!(line, r#"{"a":"é\u009b\u202e\u007f\udb40\udc01"}"#);
         assert!(!said.contains(|c: char| c != '\n' && (c.is_control() || c == '\u{202e}')), "{said:?}");
     }
 }

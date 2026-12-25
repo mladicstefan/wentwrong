@@ -18,7 +18,7 @@ event-1/               what was saved when F9 was pressed for the first time
 ```
 msai-bug-recorder show 1                 what happened in the 10 seconds before event 1
 msai-bug-recorder show 1 --before 60s    the same for a minute
-msai-bug-recorder line 633               line 633 as it was recorded
+msai-bug-recorder line 633               line 633 in full
 ```
 Both read the newest recording, or the one in `--recording FOLDER`. For an AI, put this in the app's `CLAUDE.md`:
 
@@ -26,8 +26,8 @@ Both read the newest recording, or the one in `--recording FOLDER`. For an AI, p
 
 `show` prints one short line for each thing that happened, in the order of time, with the number of its first line:
 - Mouse moves, scrolling and typing that go on become one line. So does the same message many times in a row.
-- A request stands with its answer, or with why it failed and the code that asked. "No answer yet" means none came before F9.
-- Files of the app that loaded without error and released keys are only counted at the end. So are lines that this version can't read.
+- A request stands with its answer, or with why it failed and the code that asked. "No answer recorded" means that none was written before F9. The recorder can't see the answer for the first file of a shared worker.
+- Scripts, styles, fonts and images that got an answer without error, released keys and presses of Shift are only counted at the end. So are lines that this version can't read.
 - Texts are cut after 300 characters, and lines after 1000. Headers, bodies, positions of controls and longer call stacks are only in the whole line.
 
 ## A line
