@@ -15,7 +15,7 @@ const REAL_DATA: &str = "--real-data";
 
 const USAGE: &str = "\
 msai-bug-recorder http://localhost:3100   records that app. F9 marks event 1, 2, 3
-    --real-data                           leaves out all that could be real data
+    --real-data                           leaves out texts, screenshots and answers
 msai-bug-recorder show 1 [--before 10s]   shows what happened before event 1
 msai-bug-recorder line 633                shows line 633 of the recording in full
 show and line read the newest recording, or the one in --recording FOLDER";

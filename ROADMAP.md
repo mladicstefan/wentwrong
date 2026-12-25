@@ -44,7 +44,7 @@ Measured on MSAI in Chromium without a visible window, on a busy cloud machine. 
 - **Left out:** video (the replay shows the same), memory snapshots (large, and they hold everything the page knows), cookies, storage.
 
 ## Privacy
-Everything is saved unless you say that the data can be real. The first version did the opposite, until 14 events were recorded without any evidence.
+Everything is saved unless you say that the data can be real. The first version did the opposite, and its reports had no evidence.
 
 | | `--real-data`, or `data = "may-be-real"` in `recorder.toml` | Default |
 | :--- | :--- | :--- |
@@ -114,7 +114,7 @@ You asked to skip the questions, so each of these is the recommended option. The
 - [Which language?](https://github.com/mladicstefan/msai-bug-recorder/issues/3): Rust, with TypeScript inside the page
 - [How is an element named on any website?](https://github.com/mladicstefan/msai-bug-recorder/issues/4): Role and visible name, plus the app's own id
 - [What goes into a report?](https://github.com/mladicstefan/msai-bug-recorder/issues/5): Input, stacks, trace, requests, screenshot, page structure
-- [What may be recorded on a website we don't know?](https://github.com/mladicstefan/msai-bug-recorder/issues/6): Everything by default, and `--real-data` leaves out what could be real. The issue says the opposite, you changed it later
+- [What may be recorded on a website we don't know?](https://github.com/mladicstefan/msai-bug-recorder/issues/6): Everything by default, and `--real-data` leaves out what could be real. The issue says the opposite, this was changed later
 - [How does a report start an AI worker?](https://github.com/mladicstefan/msai-bug-recorder/issues/7): Claude Code in the background on your computer
 - [Which lint rules apply?](https://github.com/mladicstefan/msai-bug-recorder/issues/8): Lauren Tan's Oxlint setup plus the MSAI rules
 - [In which order is it built?](https://github.com/mladicstefan/msai-bug-recorder/issues/9): Rules, record, replay, worker, any app, any website

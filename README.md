@@ -22,9 +22,9 @@ A Chromium window opens and records only this address, in every tab, frame and w
 To see what happened in the 10 seconds before event 1, run `msai-bug-recorder show 1`. An AI can do the same, see [Reading it](RECORDING.md#reading-it).
 
 ## What is saved
-Everything, so that a report shows what was wrong: screenshots, the page, what you type, what the app sends and what the server answers. It stays on this computer, readable only by you, for 14 days. What you type in password, one-time code and card fields, and logins in headers, is never saved.
+Everything, so that a report shows what was wrong: screenshots, the page, what you type, what the app sends and what the server answers. It stays on this computer, readable only by you, for 14 days. What you type into password, one-time code and card fields, and logins in headers, is left out. But if the page or the server shows a password again in plain text, or an answer holds a token, that is saved.
 
-**If the app can show real customers**, start it with `--real-data`. Then screenshots, page text, typed text and all that is sent or answered are left out. A warning at each start reminds you:
+**If the app can show real customers**, start it with `--real-data`. Then screenshots, page text, typed text and what is sent and answered are left out. Addresses, without what follows `?` or `#`, and your own names for controls are still saved. A warning at each start reminds you:
 
 ```sh
 msai-bug-recorder http://localhost:3100 --real-data

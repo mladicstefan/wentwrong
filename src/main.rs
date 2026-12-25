@@ -86,9 +86,12 @@ fn start(settings: &Settings) -> Result<(), Failure> {
         Data::MadeUp => {
             "WARNING: does this app show personal data, such as names or emails of real people?
 Everything is saved: screenshots, the page, what you type, what the app sends and what the server answers.
-If it does, close the window and start again with --real-data, which leaves all of that out."
+If it does, close the window, delete this recording and start again with --real-data, which leaves all of that out."
         }
-        Data::MayBeReal => "Personal data is left out: no screenshots, page text, typed text or answers of the server.",
+        Data::MayBeReal => {
+            "Left out as personal data: screenshots, page text, typed text and answers of the server.
+Still saved: addresses without what follows ? or #, and your own names for controls."
+        }
     };
     writeln!(io::stdout(), "Recording to {}\n{warning}", recording.folder().display())?;
 

@@ -61,7 +61,7 @@ Both read the newest recording, or the one in `--recording FOLDER`. For an AI, p
 `x`, `y` and `bounds` count in CSS pixels from the top left corner of the tab, also inside a frame. Inside a frame of the app that sits in a page with another address, they count from the corner of that frame, and `path` begins with `? >>> `. In a `path`, ` >>> ` goes into a frame or a component. The page's scroll position is in the last `scroll` line of `html`.
 
 ## Logins
-Unless it was started with `--real-data`, or `data = "may-be-real"` in `recorder.toml`, a recording holds everything below. A login you type or the app sends is never saved:
+Unless it was started with `--real-data`, or `data = "may-be-real"` in `recorder.toml`, a recording holds texts, screenshots, requests and answers. A login you type or the app sends is left out in both cases:
 - **Headers:** only those known to be harmless keep their value, such as `content-type`. Of all others, such as `authorization` and `cookie`, only the name is saved.
 - **By value:** what is typed in a password, code or card field of any page or frame is kept in the program's memory, never on the disk. A request body, WebSocket message, console text or error text that holds it is left out as a whole, and an address keeps only its server. It is also found as JSON, in an address or form, in XML, in base64, with spaces or dashes in it, and as a code or card number typed in several fields.
 - **By name:** in JSON, forms and addresses, the value of every name such as `password`, `token` or `secret`, also in a pair such as `{"name": "token", "value": 1}`, becomes `[left out]`. Where nobody can tell where such a value ends, the whole body is left out.
