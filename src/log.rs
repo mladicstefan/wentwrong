@@ -133,6 +133,9 @@ pub(crate) enum Recorded {
     Described {
         mark: MarkNumber,
         text: Description,
+        /// The event that this mark belongs to, if it isn't one of its own.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        adds_to: Option<MarkNumber>,
     },
     Evidence {
         mark: MarkNumber,
@@ -322,6 +325,17 @@ impl Recording {
         let folder = self.mark_folder(mark);
         private_folder(&folder)?;
         private_file(&folder.join(part.file()))
+    }
+
+    /// Moves what was saved with a mark into the event that it adds to.
+    pub(crate) fn move_parts(&self, mark: MarkNumber, event: MarkNumber) -> io::Result<()> {
+        let from = self.mark_folder(mark);
+        if !from.is_dir() {
+            return Ok(());
+        }
+        // The event has no folder if nothing could be saved with it.
+        private_folder(&self.mark_folder(event))?;
+        fs::rename(from, self.folder.join(mark.folder_in(event)))
     }
 
     pub(crate) fn delete_parts(&self, mark: MarkNumber) -> io::Result<()> {
