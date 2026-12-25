@@ -348,6 +348,10 @@ void test(
       return all.some((line) => line.includes('"kind":"crashed"')) ? all : undefined;
     });
     assert.match(crashed.join("\n"), /"tab":2,"event":\{"kind":"request-failed",[^}]*crashed/u);
+    // The report is written before the page ends.
+    const files = (await disk()).map(({ name }) => name);
+    const reports = files.filter((name) => name.endsWith(".dmp"));
+    assert.deepEqual(reports, [], "a crash report holds pieces of the page's memory");
     await second.close();
     const ended = once(process, "exit");
     await page.evaluate(
@@ -368,9 +372,6 @@ void test(
         request,
       );
     }
-    const files = (await disk()).map(({ name }) => name);
-    const reports = files.filter((name) => name.endsWith(".dmp"));
-    assert.deepEqual(reports, [], "a crash report holds pieces of the page's memory");
   }),
 );
 
