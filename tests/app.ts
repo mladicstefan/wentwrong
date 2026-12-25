@@ -9,7 +9,8 @@ const PAGE = `<!doctype html><html lang="en"><title>Test app</title>
 <label>Shown before typing <input id="early" type="password"></label>
 <label>Code <input id="code" autocomplete="one-time-code"></label>
 <label>Card <input id="card" autocomplete="section-a cc-number"></label>
-<hidden-field id="hidden"></hidden-field>
+<hidden-field id="hidden-field" tabindex="0"></hidden-field>
+<div id="hidden-div"></div>
 <label>Note <textarea id="note" data-name="note.text"></textarea></label>
 <button id="fail" data-name="order.fail">Fail</button>
 <button id="ask">Ask the server</button>
@@ -24,7 +25,8 @@ for (const name of ["keydown", "keyup", "keypress", "input", "click", "pointerdo
   for (const target of [window, document]) target.addEventListener(name, (e) => seen.push(name + " " + (e.key ?? "")), true);
 at("show").onclick = () => { at("password").type = "text"; };
 at("early").type = "text";
-at("hidden").attachShadow({ mode: "closed" }).append(Object.assign(document.createElement("input"), { type: "password" }));
+for (const id of ["hidden-field", "hidden-div"])
+  at(id).attachShadow({ mode: "closed" }).append(Object.assign(document.createElement("input"), { type: "password" }));
 async function save() { await new Promise((done) => setTimeout(done, 20)); throw new RangeError("ERROR-TEXT"); }
 at("fail").onclick = function pressed() { save(); };
 at("ask").onclick = async () => { console.log("CONSOLE-TEXT", { a: 1 }); await fetch("/data?QUERY-TEXT"); };

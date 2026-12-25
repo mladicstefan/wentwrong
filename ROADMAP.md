@@ -29,7 +29,7 @@ Measured on MSAI in Chromium without a visible window, on a busy cloud machine. 
 | :--- | :--- | :--- |
 | Every mouse move, press, scroll, key and window size, with its element | 261 ms | About 7 bytes per event |
 | Console messages and errors | 237 ms | 0.7 KB |
-| Requests: address, status, time, and the code that sent it. No headers or bodies | 235 ms | 3.5 KB |
+| Requests: address, status, time, and the code that sent it. No headers, and nothing the app sends | 235 ms | 3.5 KB |
 | **Call stack** of each error, also across `await`, timers and events (32 calls deep) | 257 ms | 0.3 KB more per error |
 | **Trace:** tasks, layout, painting, loading | 313 ms, about 20% more | 25 KB per second |
 | Call stacks over time inside the trace | Not measured together. Alone 278 ms | 44 KB per second with the trace |
@@ -39,8 +39,8 @@ Measured on MSAI in Chromium without a visible window, on a busy cloud machine. 
 | Your text, versions of app and browser, window size | None | Under 1 KB |
 
 - The async part matters: without it a test error showed 2 steps, with it also the function that waited and the click that began it.
-- Kept in memory: the last 2 minutes, and the last 30 seconds of the trace, about 1.3 MB compressed. Collecting 15 seconds of trace took 0.7 to 1.3 s, so it runs while you type your text.
-- **Left out:** video (the replay shows the same), memory snapshots (large, and they hold everything the page knows), cookies, storage, request bodies.
+- Everything goes into one log file per recording, each event with its own ID, and F9 adds event 1, 2, 3 to it ([RECORDING.md](RECORDING.md)). Only the trace stays in memory until F9: its last 64 MB, which held 19 seconds on MSAI. Collecting it runs while you type your text.
+- **Left out:** video (the replay shows the same), memory snapshots (large, and they hold everything the page knows), cookies, storage, what the app sends to the server.
 
 ## Privacy
 The safe setting is the default, and one file in the app's own repository loosens it.
@@ -51,11 +51,13 @@ The safe setting is the default, and one file in the app's own repository loosen
 | Password fields, one-time codes, card fields | Never saved | Never saved |
 | Screenshot, page text and names of controls | Left out | Saved |
 | Addresses | Without what follows `?` or `#` | Whole |
+| The server's answers, which a replay needs | Left out | Saved, up to 5 MB each |
 | Trace, console and error text | Trace left out. Only the error type and call stack | Saved |
 | Worker | Never starts by itself | Starts on sending |
 
 - Recording covers only the address the program was started with. Other addresses in the same window are not recorded, and the popup says so.
-- Reports stay on this computer, readable only by you, for 14 days. A worker sends what it reads to Anthropic.
+- The window is incognito. Otherwise Chromium itself kept a typed password in its files, which a test found. So you sign in again at each start.
+- Recordings stay on this computer, readable only by you, for 14 days. A worker sends what it reads to Anthropic.
 - A website's text can contain instructions for an AI. The worker gets it marked as data.
 
 MSAI can show real customers once a real system is connected. Use `made-up` only with the example server or made-up customers.
@@ -79,11 +81,11 @@ The lint rules of `LINTS.md`, one check command, and the proof that every rule f
 **Done when** each rule has a case that fails, and the check runs in one command here and on your computer.
 
 ### 1. Record and report (MSAI)
-Window, recording, call stacks, trace, F9, popup, report on disk, `recorder.toml`, the privacy table above.
+Window, log file, call stacks, trace, F9, popup, the server's answers, `recorder.toml`, the privacy table above.
 **Done when** you press F9 on `msai-frontend` and get a complete report, a password typed on a test page is nowhere on disk, and the popup passes with keyboard only, 400% zoom and a screen reader's tree.
 
 ### 2. Replay (MSAI)
-Plays a report again in a new window, scrolling and dragging included, and says where the result first differs.
+Plays a recording again in a new window with the server's recorded answers, scrolling and dragging included, and says where the result first differs.
 **Done when** 10 recordings, two of them dragging in the job builder, end the same in 5 of 5 runs each against the example server.
 
 ### 3. Worker (MSAI)

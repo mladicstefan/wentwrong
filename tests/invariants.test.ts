@@ -42,15 +42,17 @@ const typeSecrets = async ({ page }: Recorder): Promise<string[]> => {
   // Typed after "Show password" made it a plain text field.
   await page.locator("#show").click();
   await page.locator("#password").pressSequentially("-shown");
-  // A field that no script outside its component can see.
-  await page.locator("#hidden").evaluate((host) => {
-    host.scrollIntoView();
+  // Fields that no script outside their component can see.
+  const hidden = ["hidden-field", "hidden-div"];
+  await inOrder(hidden, async (id) => {
+    const host = page.locator(`#${id}`);
+    await host.scrollIntoViewIfNeeded();
+    const box = await host.boundingBox();
+    assert.ok(box);
+    await page.mouse.click(box.x + 20, box.y + box.height / 2);
+    await page.keyboard.type(`Secret-${id}`);
   });
-  const box = await page.locator("#hidden").boundingBox();
-  assert.ok(box);
-  await page.mouse.click(box.x + 20, box.y + 10);
-  await page.keyboard.type("Hidden-secret");
-  return [...fields.map((field) => `Secret-${field}`), "-shown", "Hidden-secret"];
+  return [...[...fields, ...hidden].map((field) => `Secret-${field}`), "-shown"];
 };
 
 /** Uses everything that shows a planted text, and says which of them were recorded. */

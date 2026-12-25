@@ -15,7 +15,7 @@ const STYLE = `
   dialog::backdrop { background: rgb(0 0 0 / 20%); }
   h2 { font-size: 1.25rem; margin: 0 0 8px; }
   p { margin: 8px 0; overflow-wrap: anywhere; }
-  label { display: block; font-weight: 600; }
+  label { display: block; font-weight: 600; margin-bottom: 8px; }
   textarea { box-sizing: border-box; width: 100%; min-height: 6rem; font: inherit; resize: vertical; }
   .buttons { display: flex; flex-wrap: wrap; justify-content: end; gap: 8px; margin-top: 8px; }
   button { font: inherit; min-height: 44px; padding: 4px 16px; }
