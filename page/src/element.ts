@@ -12,10 +12,10 @@ export const words = (text: string, settings: PageSettings): Words =>
 
 export const describe = (target: Element, settings: PageSettings): Named => {
   const { nameAttribute } = settings;
-  const named = nameAttribute === null ? null : target.closest(`[${nameAttribute}]`);
+  const named = target.closest(`[${nameAttribute}]`);
   const control = target.closest(CONTROLS) ?? target;
   return {
-    id: nameAttribute === null ? null : (named?.getAttribute(nameAttribute) ?? null),
+    id: named?.getAttribute(nameAttribute) ?? null,
     role: roleOf(control),
     name: settings.words === "recorded" ? words(nameOf(control), settings) : { is: "left-out" },
     path: pathOf(target),

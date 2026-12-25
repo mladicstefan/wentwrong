@@ -10,8 +10,12 @@ pub(crate) const FILE: &str = "recorder.toml";
 /// Inside the folder of this program.
 pub(crate) const RECORDINGS: &str = "recordings";
 
+/// Counts more than `recorder.toml`.
+const REAL_DATA: &str = "--real-data";
+
 const USAGE: &str = "\
 msai-bug-recorder http://localhost:3100   records that app. F9 marks event 1, 2, 3
+    --real-data                           leaves out all that could be real data
 msai-bug-recorder show 1 [--before 10s]   shows what happened before event 1
 msai-bug-recorder line 633                shows line 633 of the recording in full
 show and line read the newest recording, or the one in --recording FOLDER";
@@ -79,13 +83,12 @@ pub(crate) struct Start {
     pub(crate) origin: Origin,
 }
 
-/// The content of `recorder.toml`. Without the file everything that could be private is left out.
+/// The content of `recorder.toml`. Nothing in it is needed.
 #[derive(Debug, Default, PartialEq, Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields, default)]
 pub(crate) struct AppSettings {
-    #[serde(default)]
     pub(crate) data: Data,
-    pub(crate) name_attribute: Option<AttributeName>,
+    pub(crate) name_attribute: AttributeName,
 }
 
 impl AppSettings {
@@ -106,8 +109,13 @@ impl Asked {
                 };
                 Ok(Self::Read(question, source))
             }
-            [url] if !matches!(*url, "show" | "line" | "help" | "-h" | "--help") => {
-                Ok(Self::Record(Settings::read((*url).to_owned())?))
+            ["show" | "line" | "help" | "-h" | "--help", ..] => Err(SettingsError::Usage),
+            [url] | [url, REAL_DATA] | [REAL_DATA, url] if *url != REAL_DATA => {
+                let mut settings = Settings::read((*url).to_owned())?;
+                if arguments.len() > 1 {
+                    settings.app.data = Data::MayBeReal;
+                }
+                Ok(Self::Record(settings))
             }
             _ => Err(SettingsError::Usage),
         }
@@ -172,11 +180,11 @@ mod tests {
     use crate::page_messages::MarkNumber;
 
     #[test]
-    fn data_counts_as_real_unless_the_file_says_made_up() {
-        for text in ["", "name-attribute = \"data-feature\"", "data = \"may-be-real\""] {
-            assert_eq!(AppSettings::parse(text).unwrap().data, Data::MayBeReal, "{text}");
+    fn data_is_left_out_only_if_the_file_says_so() {
+        for text in ["", "name-attribute = \"data-testid\"", "data = \"made-up\""] {
+            assert_eq!(AppSettings::parse(text).unwrap().data, Data::MadeUp, "{text}");
         }
-        assert_eq!(AppSettings::parse("data = \"made-up\"").unwrap().data, Data::MadeUp);
+        assert_eq!(AppSettings::parse("data = \"may-be-real\"").unwrap().data, Data::MayBeReal);
         for wrong in ["data = \"madeup\"", "data = true", "dta = \"made-up\"", "name-attribute = \"a]b\"", "data ="] {
             let _ = AppSettings::parse(wrong).expect_err(wrong);
         }
