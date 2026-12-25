@@ -333,7 +333,7 @@ void test(
 
 void test(
   "says what it lost when a page crashes, and loses nothing when the window is closed",
-  record(MADE_UP, async ({ page, lines, process }) => {
+  record(MADE_UP, async ({ page, lines, disk, process }) => {
     const opened = page.context().waitForEvent("page");
     await page.evaluate(() => {
       // In a process of its own.
@@ -348,7 +348,6 @@ void test(
       return all.some((line) => line.includes('"kind":"crashed"')) ? all : undefined;
     });
     assert.match(crashed.join("\n"), /"tab":2,"event":\{"kind":"request-failed",[^}]*crashed/u);
-
     await second.close();
     const ended = once(process, "exit");
     await page.evaluate(
@@ -369,6 +368,9 @@ void test(
         request,
       );
     }
+    const files = (await disk()).map(({ name }) => name);
+    const reports = files.filter((name) => name.endsWith(".dmp"));
+    assert.deepEqual(reports, [], "a crash report holds pieces of the page's memory");
   }),
 );
 

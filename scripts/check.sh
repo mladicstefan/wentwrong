@@ -29,6 +29,6 @@ python3 scripts/rules.py
 cargo nextest run --locked
 cargo build --locked
 # Needs Chromium. CHROMIUM names it, if it isn't `chromium`.
-node --test --test-timeout=60000 "tests/*.test.ts"
+node --test --test-force-exit --test-timeout=60000 "tests/*.test.ts"
 cargo shear --deny-warnings
 cargo deny --locked check

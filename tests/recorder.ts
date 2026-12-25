@@ -118,12 +118,17 @@ export const startRecorder = async (
   const options = "--headless --no-sandbox --window-size=1200,800 --remote-debugging-port=0";
   await writeFile(chrome, `#!/bin/sh\nexec "${CHROMIUM}" ${options} "$@"\n`, { mode: 0o755 });
 
+  const state = path.join(folder, "wentwrong");
   const program = spawn(PROGRAM, [url, ...flags], {
     cwd: folder,
-    env: { ...process.env, CHROMIUM: chrome, XDG_STATE_HOME: folder },
+    // Chromium's own files belong to what a test finds on the disk.
+    env: { ...process.env, CHROMIUM: chrome, XDG_STATE_HOME: folder, XDG_CONFIG_HOME: state },
     stdio: ["ignore", "ignore", "inherit"],
   });
-  const state = path.join(folder, "wentwrong");
+  // After a failed test nobody else ends it, and the run would wait for it forever.
+  process.once("exit", () => {
+    program.kill();
+  });
   const port = await until("Chromium", async () => {
     const files = await readdir(path.join(state, "chromium")).catch((): string[] => []);
     return files.includes("DevToolsActivePort")

@@ -2,6 +2,7 @@
 #![expect(clippy::disallowed_types, reason = "this file is where programs are started")]
 
 use command_fds::{CommandFdExt, FdMapping};
+use std::fs::File;
 use std::io::{self, PipeReader, PipeWriter, pipe};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -15,6 +16,9 @@ pub(crate) struct Chromium {
 }
 
 pub(crate) fn start_chromium(program: &Path, profile: &Path) -> io::Result<Chromium> {
+    // A crash report holds pieces of the page's memory, so also a typed password. No switch turns it off.
+    // Chromium starts each one in the folder `new`. Where that is a file, it writes none.
+    let _ = File::create(profile.join("new"))?;
     let (its_input, to) = pipe()?;
     let (from, its_output) = pipe()?;
     let mut command = Command::new(program);
@@ -32,6 +36,7 @@ pub(crate) fn start_chromium(program: &Path, profile: &Path) -> io::Result<Chrom
             option
         })
         .arg("about:blank")
+        .env("BREAKPAD_DUMP_LOCATION", profile)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
