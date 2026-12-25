@@ -14,7 +14,7 @@ origin: Origin, words: WordsAre,
 /**
  * The attribute with the app's own name for a control, such as `data-feature`.
  */
-nameAttribute: AttributeName | null, };
+nameAttribute: AttributeName, };
 
 export type MarkNumber = number;
 

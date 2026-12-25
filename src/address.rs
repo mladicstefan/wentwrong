@@ -4,12 +4,14 @@ use crate::credentials::{LEFT_OUT, clean_address};
 use crate::privacy::Privacy;
 use serde::Serialize;
 
-/// Whether the app shows only made-up data. Everything that could show real data depends on this.
+/// How the app's data is treated. Everything that could show real data depends on this.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Data {
-    #[default]
+    /// Left out, also from screenshots and the page.
     MayBeReal,
+    /// Saved. Also when nobody said anything: a report without evidence helps nobody.
+    #[default]
     MadeUp,
 }
 

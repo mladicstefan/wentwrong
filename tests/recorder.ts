@@ -10,7 +10,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { tmpdir } from "node:os";
 
-const PROGRAM = path.resolve(import.meta.dirname, "../target/debug/msai-bug-recorder");
+const PROGRAM = path.resolve(import.meta.dirname, "../target/debug/wentwrong");
 const CHROMIUM = process.env["CHROMIUM"] ?? "chromium";
 
 const TRIES = 200;
@@ -95,20 +95,28 @@ const checkReader = async (state: string): Promise<void> => {
   }
 };
 
-export const startRecorder = async (url: string, settings: string): Promise<Recorder> => {
+/** What the user starts the program with. */
+export type Started = { file?: string; flags?: readonly string[] };
+
+export const startRecorder = async (
+  url: string,
+  { file, flags = [] }: Started,
+): Promise<Recorder> => {
   const folder = await mkdtemp(path.join(tmpdir(), "recorder-"));
-  await writeFile(path.join(folder, "recorder.toml"), settings);
+  if (file !== undefined) {
+    await writeFile(path.join(folder, "recorder.toml"), file);
+  }
   // The program itself has no switch for tests. This stand-in adds a second way in for the test.
   const chrome = path.join(folder, "chromium.sh");
   const options = "--headless --no-sandbox --window-size=1200,800 --remote-debugging-port=0";
   await writeFile(chrome, `#!/bin/sh\nexec "${CHROMIUM}" ${options} "$@"\n`, { mode: 0o755 });
 
-  const program = spawn(PROGRAM, [url], {
+  const program = spawn(PROGRAM, [url, ...flags], {
     cwd: folder,
     env: { ...process.env, CHROMIUM: chrome, XDG_STATE_HOME: folder },
     stdio: ["ignore", "ignore", "inherit"],
   });
-  const state = path.join(folder, "msai-bug-recorder");
+  const state = path.join(folder, "wentwrong");
   const port = await until("Chromium", async () => {
     const files = await readdir(path.join(state, "chromium")).catch((): string[] => []);
     return files.includes("DevToolsActivePort")
@@ -171,14 +179,14 @@ export const untilShown = (screen: Recorder["screen"], text: string): Promise<st
     return shown.some((line) => line.includes(text)) ? shown : undefined;
   });
 
-export const MADE_UP = 'data = "made-up"\nname-attribute = "data-name"';
+export const MADE_UP: Started = { file: 'data = "made-up"\nname-attribute = "data-name"' };
 
 /** Runs the test with an app and a recorder of its own. */
 export const record =
-  (settings: string, use: (recorder: Recorder, app: App) => Promise<void>) =>
+  (started: Started, use: (recorder: Recorder, app: App) => Promise<void>) =>
   async (): Promise<void> => {
     const app = await startApp();
-    const recorder = await startRecorder(`${app.url}/orders?ADDRESS-TEXT`, settings);
+    const recorder = await startRecorder(`${app.url}/orders?ADDRESS-TEXT`, started);
     try {
       await use(recorder, app);
     } finally {

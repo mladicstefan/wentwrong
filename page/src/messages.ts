@@ -13,11 +13,11 @@ export const send = (message: FromPage): void => {
 };
 
 export const readSettings = (text: string): PageSettings => {
-  const { origin, words, nameAttribute = null }: Fields = readFields(text);
+  const { origin, words, nameAttribute }: Fields = readFields(text);
   if (
     typeof origin === "string" &&
     (words === "recorded" || words === "left-out") &&
-    (typeof nameAttribute === "string" || nameAttribute === null)
+    typeof nameAttribute === "string"
   ) {
     return { origin, words, nameAttribute };
   }

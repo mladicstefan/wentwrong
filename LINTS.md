@@ -39,7 +39,7 @@ Two rules of the categories are off. `prefer-readonly-parameter-types` can't be 
 The rules are in [`.oxlintrc.json`](.oxlintrc.json).
 
 ## Rust
-The rules of [`msai-backend`](https://github.com/mladicstefan/msai-backend/blob/main/Cargo.toml) [M], word for word, with its `clippy.toml`, `deny.toml` and Rust 1.100.1. In short:
+The rules of `msai-backend` [M], word for word, with its `clippy.toml`, `deny.toml` and Rust 1.100.1. In short:
 
 | Rules | Stop |
 | :--- | :--- |

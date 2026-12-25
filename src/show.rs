@@ -121,7 +121,7 @@ fn story(found: &Found) -> String {
         let counts: Vec<String> = left_out.iter().map(|(what, count)| format!("{count} {what}")).collect();
         text.extend(["not shown: ", &one_line(&counts.join(", ")), "\n"]);
     }
-    text.push_str("msai-bug-recorder line NUMBER shows the whole line behind a #NUMBER\n");
+    text.push_str("wentwrong line NUMBER shows the whole line behind a #NUMBER\n");
     text
 }
 
@@ -404,7 +404,7 @@ not shown: 2 lines that this version can't read, 1 scripts, styles, fonts and im
 "#;
         // The end of the last line was lost in a crash.
         let said = told("all", &events, r#"{"id":99,"at":19"#);
-        assert_eq!(said.rsplit_once("msai-").unwrap().0, expected);
+        assert_eq!(said.rsplit_once("wentwrong line").unwrap().0, expected);
     }
 
     #[test]

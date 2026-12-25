@@ -79,8 +79,8 @@ var recorder = (() => {
     sendToRecorder(JSON.stringify(message, whole));
   };
   var readSettings = (text) => {
-    const { origin, words: words2, nameAttribute = null } = readFields(text);
-    if (typeof origin === "string" && (words2 === "recorded" || words2 === "left-out") && (typeof nameAttribute === "string" || nameAttribute === null)) {
+    const { origin, words: words2, nameAttribute } = readFields(text);
+    if (typeof origin === "string" && (words2 === "recorded" || words2 === "left-out") && typeof nameAttribute === "string") {
       return { origin, words: words2, nameAttribute };
     }
     throw new TypeError("the settings are wrong");
@@ -494,10 +494,10 @@ var recorder = (() => {
   var words = (text, settings2) => settings2.words === "recorded" ? { is: "recorded", text } : { is: "left-out" };
   var describe = (target, settings2) => {
     const { nameAttribute } = settings2;
-    const named = nameAttribute === null ? null : target.closest(`[${nameAttribute}]`);
+    const named = target.closest(`[${nameAttribute}]`);
     const control = target.closest(CONTROLS) ?? target;
     return {
-      id: nameAttribute === null ? null : named?.getAttribute(nameAttribute) ?? null,
+      id: named?.getAttribute(nameAttribute) ?? null,
       role: roleOf(control),
       name: settings2.words === "recorded" ? words(nameOf2(control), settings2) : { is: "left-out" },
       path: pathOf(target),

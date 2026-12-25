@@ -15,7 +15,7 @@ pub(crate) struct PageSettings {
     pub(crate) origin: Origin,
     pub(crate) words: WordsAre,
     /// The attribute with the app's own name for a control, such as `data-feature`.
-    pub(crate) name_attribute: Option<AttributeName>,
+    pub(crate) name_attribute: AttributeName,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -31,6 +31,12 @@ pub(crate) enum WordsAre {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(try_from = "String")]
 pub(crate) struct AttributeName(String);
+
+impl Default for AttributeName {
+    fn default() -> Self {
+        Self("data-feature".to_owned())
+    }
+}
 
 impl TryFrom<String> for AttributeName {
     type Error = String;

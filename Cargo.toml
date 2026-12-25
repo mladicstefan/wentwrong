@@ -1,6 +1,9 @@
 [package]
-name = "msai-bug-recorder"
+name = "wentwrong"
 version = "0.1.0"
+description = "Records your web app in Chromium. Press F9 at a bug, and an AI can read what happened before it."
+license = "MIT"
+repository = "https://github.com/mladicstefan/wentwrong"
 edition = "2024"
 rust-version = "1.100"
 publish = false
