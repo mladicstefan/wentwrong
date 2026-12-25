@@ -268,7 +268,7 @@ def check_typescript() -> list[str]:
         f'import {{ f }} from "./{names["import/no-cycle"]}";\nexport const other = (): number => f();\n'
     )
     (folder / "clean.ts").write_text(CLEAN_TYPESCRIPT)
-    (folder / "tsconfig.json").write_text('{ "extends": "../../../tsconfig.json" }')
+    (folder / "tsconfig.json").write_text('{ "extends": "../../../tsconfig.json", "include": ["."] }')
     shutil.copy(ROOT / ".oxlintrc.json", folder)
 
     run = subprocess.run(

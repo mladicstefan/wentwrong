@@ -1,0 +1,151 @@
+// Runs the real program with a real Chromium. The test drives the window as a user would.
+import { type Browser, type CDPSession, type Page, chromium } from "playwright-core";
+import { type ChildProcess, spawn } from "node:child_process";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { gunzipSync } from "node:zlib";
+import { once } from "node:events";
+import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { tmpdir } from "node:os";
+
+const PROGRAM = path.resolve(import.meta.dirname, "../target/debug/msai-bug-recorder");
+const CHROMIUM = process.env["CHROMIUM"] ?? "chromium";
+
+const TRIES = 200;
+
+/** Asks again until there is an answer. */
+export const until = async <Found>(
+  what: string,
+  look: () => Promise<Found | undefined>,
+  tries = TRIES,
+): Promise<Found> => {
+  const found = await look();
+  if (found !== undefined) {
+    return found;
+  }
+  if (tries === 0) {
+    throw new Error(`waited in vain for ${what}`);
+  }
+  await sleep(50);
+  return until(what, look, tries - 1);
+};
+
+/** One after the other, as a user does things. */
+export const inOrder = async <Item>(
+  items: readonly Item[],
+  use: (item: Item) => Promise<void>,
+): Promise<void> => {
+  const [first, ...rest] = items;
+  if (first !== undefined) {
+    await use(first);
+    await inOrder(rest, use);
+  }
+};
+
+export type Recorder = {
+  page: Page;
+  /** Every line of the recording so far, as text. */
+  lines: () => Promise<string[]>;
+  /** Everything the program and its Chromium have left on the disk. */
+  disk: () => Promise<{ name: string; bytes: Buffer }[]>;
+  /** What a screen reader gets. While the popup is open, that is the popup alone. */
+  screen: () => Promise<string[]>;
+  devtools: CDPSession;
+  process: ChildProcess;
+  stop: () => Promise<void>;
+};
+
+const readTree = async (folder: string): Promise<{ name: string; bytes: Buffer }[]> => {
+  const entries = await readdir(folder, { recursive: true, withFileTypes: true });
+  const files = entries.filter((entry) => entry.isFile());
+  return Promise.all(
+    files.map(async (entry) => {
+      const name = path.join(entry.parentPath, entry.name);
+      const bytes = await readFile(name);
+      return {
+        name: path.relative(folder, name),
+        bytes: name.endsWith(".gz") ? gunzipSync(bytes) : bytes,
+      };
+    }),
+  );
+};
+
+/** What a screen reader gets, one line per element. */
+const readScreen = async (devtools: CDPSession): Promise<string[]> => {
+  const { nodes } = await devtools.send("Accessibility.getFullAXTree");
+  return nodes
+    .filter((node) => !node.ignored)
+    .map((node) => `${String(node.role?.value)}: ${String(node.name?.value)}`);
+};
+
+export const startRecorder = async (url: string, settings: string): Promise<Recorder> => {
+  const folder = await mkdtemp(path.join(tmpdir(), "recorder-"));
+  await writeFile(path.join(folder, "recorder.toml"), settings);
+  // The program itself has no switch for tests. This stand-in adds a second way in for the test.
+  const chrome = path.join(folder, "chromium.sh");
+  const options = "--headless --no-sandbox --window-size=1200,800 --remote-debugging-port=0";
+  await writeFile(chrome, `#!/bin/sh\nexec "${CHROMIUM}" ${options} "$@"\n`, { mode: 0o755 });
+
+  const program = spawn(PROGRAM, [url], {
+    cwd: folder,
+    env: { ...process.env, CHROMIUM: chrome, XDG_STATE_HOME: folder },
+    stdio: ["ignore", "ignore", "inherit"],
+  });
+  const state = path.join(folder, "msai-bug-recorder");
+  const port = await until("Chromium", async () => {
+    const files = await readdir(path.join(state, "chromium")).catch((): string[] => []);
+    return files.includes("DevToolsActivePort")
+      ? (await readFile(path.join(state, "chromium/DevToolsActivePort"), "utf8")).split("\n")[0]
+      : undefined;
+  });
+  const browser: Browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+  const page = await until("the app", () =>
+    Promise.resolve(
+      browser
+        .contexts()
+        .flatMap((context) => context.pages())
+        .find((one) => one.url().startsWith(url)),
+    ),
+  );
+  await page.waitForLoadState("load");
+  const devtools = await page.context().newCDPSession(page);
+
+  const lines = async (): Promise<string[]> => {
+    const files = await readTree(path.join(state, "recordings"));
+    const log = files.find(({ name }) => name.endsWith("recording.jsonl"));
+    return (log?.bytes.toString() ?? "").split("\n").filter((line) => line !== "");
+  };
+  await until("the first input", async () =>
+    (await lines()).some((line) => line.includes(`"input":"size"`)) ? true : undefined,
+  );
+  return {
+    page,
+    devtools,
+    process: program,
+    lines,
+    disk: () => readTree(state),
+    screen: () => readScreen(devtools),
+    stop: async () => {
+      const ended = once(program, "exit");
+      await devtools.send("Browser.close");
+      await ended;
+      await rm(folder, { recursive: true });
+    },
+  };
+};
+
+/** Presses F9, writes what went wrong and saves it. */
+export const mark = async ({ page, screen }: Recorder, text: string): Promise<void> => {
+  await page.keyboard.press("F9");
+  await untilShown(screen, "What went wrong?");
+  await page.keyboard.type(text);
+  await page.keyboard.press("Control+Enter");
+  await untilShown(screen, "saved");
+  await page.keyboard.press("Escape");
+};
+
+export const untilShown = (screen: Recorder["screen"], text: string): Promise<string[]> =>
+  until(text, async () => {
+    const shown = await screen();
+    return shown.some((line) => line.includes(text)) ? shown : undefined;
+  });

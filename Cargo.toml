@@ -6,6 +6,16 @@ rust-version = "1.100"
 publish = false
 
 [dependencies]
+# serde and thiserror are held at the last versions on syn 2, because ts-rs needs it and no package may come twice.
+base64 = "0.23.1"
+command-fds = "0.3.4"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["raw_value"] }
+thiserror = "2.0.18"
+toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
+
+[dev-dependencies]
+ts-rs = { version = "12.0.1", features = ["no-serde-warnings"] }
 
 # Every lint named here, and every entry in clippy.toml, needs a case in scripts/rules.py that proves it fires.
 [lints.rust]

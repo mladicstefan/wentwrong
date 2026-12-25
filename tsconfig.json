@@ -19,7 +19,9 @@
     "isolatedModules": true,
     "verbatimModuleSyntax": true,
     "erasableSyntaxOnly": true,
+    "allowImportingTsExtensions": true,
     "noEmit": true,
     "skipLibCheck": true
-  }
+  },
+  "include": ["page/src"]
 }

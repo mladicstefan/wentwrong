@@ -6,7 +6,7 @@
     "node": "26.15.1"
   },
   "scripts": {
-    "page": "esbuild page/src/main.ts --bundle --format=iife --target=chrome140 --outfile=page/recorder.js"
+    "page": "esbuild page/src/main.ts --bundle --format=iife --global-name=recorder --target=chrome140 --outfile=page/recorder.js"
   },
   "devDependencies": {
     "@types/node": "26.6.12",

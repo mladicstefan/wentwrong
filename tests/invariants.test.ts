@@ -1,0 +1,367 @@
+import { type App, startApp } from "./app.ts";
+import { type Recorder, inOrder, mark, startRecorder, until, untilShown } from "./recorder.ts";
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import { setTimeout as sleep } from "node:timers/promises";
+
+const MADE_UP = 'data = "made-up"\nname-attribute = "data-name"';
+
+let app: App;
+before(async () => {
+  app = await startApp();
+});
+after(() => {
+  app.close();
+});
+
+/** Runs the test with a recorder of its own. */
+const record =
+  (settings: string, use: (recorder: Recorder) => Promise<void>) => async (): Promise<void> => {
+    const recorder = await startRecorder(`${app.url}/orders?ADDRESS-TEXT`, settings);
+    try {
+      await use(recorder);
+    } finally {
+      await recorder.stop();
+    }
+  };
+
+/** Where these texts are on the disk, in any file and in both encodings that Chromium uses. */
+const findOnDisk = async ({ disk }: Recorder, texts: readonly string[]): Promise<string[]> => {
+  const files = await disk();
+  return texts.flatMap((text) =>
+    files
+      .filter(({ bytes }) => bytes.includes(text) || bytes.includes(Buffer.from(text, "utf16le")))
+      .map(({ name }) => `${text} in ${name.replace(/\d{13}/u, "*")}`),
+  );
+};
+
+/** Types a different secret in every kind of field that must stay secret. */
+const typeSecrets = async ({ page }: Recorder): Promise<string[]> => {
+  const fields = ["password", "early", "code", "card"];
+  await inOrder(fields, (field) => page.locator(`#${field}`).pressSequentially(`Secret-${field}`));
+  // Typed after "Show password" made it a plain text field.
+  await page.locator("#show").click();
+  await page.locator("#password").pressSequentially("-shown");
+  // Fields that no script outside their component can see.
+  const hidden = ["hidden-field", "hidden-div"];
+  await inOrder(hidden, async (id) => {
+    const host = page.locator(`#${id}`);
+    await host.scrollIntoViewIfNeeded();
+    const box = await host.boundingBox();
+    assert.ok(box);
+    await page.mouse.click(box.x + 20, box.y + box.height / 2);
+    await page.keyboard.type(`Secret-${id}`);
+  });
+  // Inside a component, shown after the first click.
+  const inner = page.locator("#inner");
+  await inner.click();
+  await inner.evaluate((field) => {
+    field.setAttribute("type", "text");
+  });
+  await inner.pressSequentially("Secret-inner");
+  // A fast typist releases the last key in the next field.
+  await page.locator("#code").focus();
+  await page.keyboard.down("7");
+  await page.locator("#note").focus();
+  await page.keyboard.up("7");
+  return [...[...fields, ...hidden, "inner"].map((field) => `Secret-${field}`), "-shown"];
+};
+
+/** Uses everything that shows a planted text, and says which of them were recorded. */
+const everything = async (recorder: Recorder): Promise<string[]> => {
+  const { page } = recorder;
+  await page.locator("#note").pressSequentially("TYPED-TEXT");
+  await page.locator("#ask").click();
+  await page.locator("#fail").click();
+  await sleep(500);
+  await mark(recorder, "MY-DESCRIPTION");
+  const planted = "ADDRESS QUERY PAGE CONSOLE ERROR ANSWER LIVE"
+    .split(" ")
+    .map((name) => `${name}-TEXT`);
+  const recorded = (await recorder.disk()).filter(({ name }) => name.startsWith("recordings"));
+  const found = planted.filter((text) => recorded.some(({ bytes }) => bytes.includes(text)));
+  return typedText(await recorder.lines()) === "" ? found : [...found, "TYPED-TEXT"];
+};
+
+/** The characters that were recorded, one after the other. */
+const typedText = (lines: readonly string[]): string =>
+  lines
+    .map(
+      (line) =>
+        /"key-down","key":\{"is":"text","text":"(?<text>.)"/u.exec(line)?.groups?.["text"] ?? "",
+    )
+    .join("");
+void test(
+  "keeps every kind of password off the disk, even for made-up data",
+  record(MADE_UP, async (recorder) => {
+    const secrets = await typeSecrets(recorder);
+    await recorder.page.locator("#note").pressSequentially("plain");
+    await mark(recorder, "MY-DESCRIPTION");
+    const typed = typedText(await recorder.lines());
+    assert.equal(typed, "plain");
+    const lines = await recorder.lines();
+    const about = lines.filter((line) =>
+      /"key-up".*"text":"7"|"scroll".*"role":"input/u.test(line),
+    );
+    assert.deepEqual(
+      about,
+      [],
+      "a late release or the scrolling of a field tells something about it",
+    );
+    assert.deepEqual(await findOnDisk(recorder, [...secrets, "MY-DESCRIPTION"]), [
+      "MY-DESCRIPTION in recordings/*/recording.jsonl",
+    ]);
+    const evidence = (await recorder.lines()).findLast((line) =>
+      line.includes('"kind":"evidence"'),
+    );
+    assert.match(
+      evidence ?? "",
+      /"screenshot":\{"is":"left-out","because":"password-on-screen"\}/u,
+    );
+    assert.match(
+      evidence ?? "",
+      /"accessibility":\{"is":"left-out","because":"password-on-screen"\}/u,
+    );
+  }),
+);
+
+void test(
+  "leaves out everything that could be real data, unless the app says it is made up",
+  record("", async (recorder) => {
+    assert.deepEqual(await everything(recorder), []);
+    const recording = (await recorder.lines()).join("\n");
+    assert.match(recording, /"of":"RangeError"/u, "the kind of error is still there");
+    assert.match(recording, /"is":"character"/u, "that something was typed is still there");
+  }),
+);
+
+void test(
+  "saves all of it for made-up data",
+  record(MADE_UP, async (recorder) => {
+    const all = "ADDRESS QUERY PAGE CONSOLE ERROR ANSWER LIVE TYPED"
+      .split(" ")
+      .map((name) => `${name}-TEXT`);
+    assert.deepEqual(await everything(recorder), all);
+  }),
+);
+
+void test(
+  "records nothing at any other address",
+  record(MADE_UP, async (recorder) => {
+    const other = await startApp();
+    try {
+      await recorder.page.goto(`${other.url}/ELSEWHERE`);
+      await recorder.page.locator("#note").pressSequentially("elsewhere");
+      await recorder.page.locator("#ask").click();
+      await recorder.page.locator("#fail").click();
+      await recorder.page.keyboard.press("F9");
+      const shown = await untilShown(recorder.screen, "What went wrong?");
+      assert.ok(shown.some((line) => line.includes("outside the recorded app")));
+      await recorder.page.keyboard.type("still possible");
+      await recorder.page.keyboard.press("Control+Enter");
+      await untilShown(recorder.screen, "saved");
+      const kinds = (await recorder.lines()).map(
+        (line) => /"kind":"(?<kind>[\w-]+)"/u.exec(line)?.groups?.["kind"],
+      );
+      // The end of a request of the app itself can come after the page has left.
+      const since = kinds.slice(kinds.indexOf("left")).filter((kind) => kind !== "request-failed");
+      assert.deepEqual(since, ["left", "mark", "described", "evidence"]);
+      const left = (await recorder.disk()).filter(
+        ({ name, bytes }) => name.startsWith("recordings") && bytes.includes("ELSEWHERE"),
+      );
+      assert.deepEqual(left, []);
+    } finally {
+      other.close();
+    }
+  }),
+);
+
+void test(
+  "never lets the app see what happens in it, and gives the focus back",
+  record(MADE_UP, async ({ page, screen, lines }) => {
+    await page.evaluate(() => {
+      document.querySelector("dialog")?.showModal();
+    });
+    await page.locator("#inside").focus();
+    // Once the popup is gone, the focus and the mouse are really in the app again, and it may know that.
+    const isBack = "/^(selectionchange|(pointer|mouse)(over|enter)) /.test(name)";
+    const seen = (): Promise<unknown> => page.evaluate(`seen.filter((name) => !${isBack}).join()`);
+    const seenBefore = await seen();
+    const openAndType = async (): Promise<void> => {
+      await page.keyboard.press("F9");
+      await page.keyboard.type("early");
+      await untilShown(screen, "What went wrong?");
+      await page.keyboard.type("Words, 1 2 3");
+      await page.mouse.click(5, 5);
+      await page.mouse.wheel(0, 300);
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("Shift+Tab");
+    };
+    // Escape stays down and repeats after the popup is gone. The app's own dialog must not close from it.
+    const leaveWithEscape = async (): Promise<void> => {
+      await page.keyboard.down("Escape");
+      await untilShown(screen, "In the dialog");
+      await page.keyboard.down("Escape");
+      await page.keyboard.up("Escape");
+    };
+    await openAndType();
+    await leaveWithEscape();
+    await openAndType();
+    await page.keyboard.press("Control+Enter");
+    await untilShown(screen, "saved");
+    await leaveWithEscape();
+    assert.equal(await seen(), seenBefore);
+    assert.equal(await page.evaluate("document.activeElement.id"), "inside");
+    assert.equal(await page.evaluate("scrollY"), 0, "the wheel scrolled the app behind the popup");
+    assert.equal(await page.evaluate("document.querySelector('dialog').open"), true);
+    assert.equal(typedText(await lines()), "", "the popup itself is not recorded as input");
+    await page.keyboard.press("x");
+    assert.notEqual(await seen(), seenBefore, "the app gets keys again");
+  }),
+);
+
+void test(
+  "works with the keyboard alone, a screen reader and at 400% zoom",
+  record(MADE_UP, async ({ page, screen, devtools }) => {
+    // 1280 by 1024 pixels at 400%.
+    await page.setViewportSize({ width: 320, height: 256 });
+    await page.keyboard.press("F9");
+    const shown = await untilShown(screen, "What went wrong?");
+    for (const line of [
+      "dialog: Event 1",
+      "textbox: What went wrong?",
+      "button: Cancel (Esc)",
+      "button: Save (Ctrl Enter)",
+    ]) {
+      assert.ok(shown.includes(line), `${line} is missing in ${shown.join("\n")}`);
+    }
+    // Only the keyboard: an empty text is refused in words, then it is saved with the button.
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Enter");
+    await untilShown(screen, "Write what went wrong first");
+    await page.keyboard.type("Broken");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Tab");
+    const { nodes } = await devtools.send("Accessibility.getFullAXTree");
+    const parts = nodes.filter(
+      (node) => !node.ignored && ["button", "textbox"].includes(String(node.role?.value)),
+    );
+    assert.equal(parts.length, 3);
+    await inOrder(parts, async ({ backendDOMNodeId }) => {
+      assert.ok(backendDOMNodeId !== undefined);
+      await devtools.send("DOM.scrollIntoViewIfNeeded", { backendNodeId: backendDOMNodeId });
+      const { model } = await devtools.send("DOM.getBoxModel", {
+        backendNodeId: backendDOMNodeId,
+      });
+      const [left = -1, top = -1, right = Infinity, , , bottom = Infinity] = model.border;
+      assert.ok(
+        left >= 0 && right <= 320 && top >= 0 && bottom <= 256,
+        `cut off: ${model.border.join(" ")}`,
+      );
+    });
+    await page.keyboard.press("Enter");
+    await untilShown(screen, "saved");
+    await page.keyboard.press("Enter");
+    await untilShown(screen, "Orders");
+  }),
+);
+
+void test(
+  "numbers every event and every mark, and keeps the call stack across await",
+  record(MADE_UP, async (recorder) => {
+    await recorder.page.locator("#fail").click();
+    await mark(recorder, "First");
+    await mark(recorder, "Second");
+    const lines = await recorder.lines();
+    const ids = lines.map((line) => Number(/^\{"id":(?<id>\d+),/u.exec(line)?.groups?.["id"]));
+    assert.deepEqual(
+      ids,
+      lines.map((_, index) => index + 1),
+    );
+    const find = (text: string): string => lines.find((line) => line.includes(text)) ?? "";
+    assert.match(find('"text":"First"'), /"kind":"described","mark":1/u);
+    assert.match(find('"text":"Second"'), /"kind":"described","mark":2/u);
+    const error = find('"kind":"error"');
+    assert.match(error, /"function":"save".*"through":"await".*"function":"pressed"/u);
+    for (const number of [1, 2]) {
+      const evidence = find(`"kind":"evidence","mark":${number}`);
+      assert.equal(evidence.match(/"is":"recorded"/gu)?.length, 4, evidence);
+    }
+    const problems = lines.filter((line) => line.includes('"kind":"problem"'));
+    assert.deepEqual(problems, []);
+  }),
+);
+
+void test("keeps a saved description when the program is killed", async () => {
+  const recorder = await startRecorder(app.url, MADE_UP);
+  await recorder.page.keyboard.press("F9");
+  await untilShown(recorder.screen, "What went wrong?");
+  await recorder.page.keyboard.type("Survives");
+  await recorder.page.keyboard.press("Control+Enter");
+  await untilShown(recorder.screen, "saved");
+  const gone = new Promise((done) => {
+    recorder.process.once("exit", done);
+  });
+  recorder.process.kill("SIGKILL");
+  await gone;
+  const lines = await recorder.lines();
+  assert.ok(lines.some((line) => line.includes("Survives")));
+  assert.ok(lines.every((line) => line.endsWith("}")));
+});
+
+void test(
+  "takes no picture while a frame is on the screen, because nothing sees into it",
+  record(MADE_UP, async (recorder) => {
+    await recorder.page.evaluate(async () => {
+      const frame = document.createElement("iframe");
+      frame.src = "/frame";
+      document.body.prepend(frame);
+      await new Promise((done) => {
+        frame.addEventListener("load", done);
+      });
+    });
+    await recorder.page.frameLocator("iframe").locator("#code").pressSequentially("123456");
+    await recorder.page.locator("#note").focus();
+    await mark(recorder, "With a frame");
+    const recording = (await recorder.lines()).join("\n");
+    assert.match(recording, /"screenshot":\{"is":"left-out","because":"frame-on-screen"\}/u);
+    assert.match(recording, /"accessibility":\{"is":"left-out","because":"frame-on-screen"\}/u);
+  }),
+);
+
+void test(
+  "never leaves the app blocked",
+  record(MADE_UP, async ({ page, screen }) => {
+    const appHears = async (name: string): Promise<void> => {
+      await until(`the app to get ${name}`, async () =>
+        (await page.evaluate(`seen.includes(${JSON.stringify(name)})`)) === true ? true : undefined,
+      );
+    };
+    // Back to a page that Chromium could have kept.
+    await page.goto(`${app.url}/quiet`);
+    await page.goto(`${app.url}/next`);
+    await page.goBack();
+    await page.keyboard.press("F9");
+    await untilShown(screen, "What went wrong?");
+    // The app removes what it doesn't know.
+    await page.evaluate(() => {
+      document.documentElement.lastElementChild?.remove();
+    });
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("a");
+    await appHears("keydown a");
+    // F9 in the middle of a drag: the app hears that it ended.
+    await page.mouse.move(300, 300);
+    await page.mouse.down();
+    await page.keyboard.down("b");
+    await page.keyboard.press("F9");
+    await untilShown(screen, "What went wrong?");
+    await page.evaluate("seen.length = 0");
+    await page.mouse.up();
+    await page.keyboard.up("b");
+    await appHears("pointerup ");
+    await appHears("mouseup ");
+    await appHears("keyup b");
+  }),
+);
