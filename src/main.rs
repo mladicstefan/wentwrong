@@ -1,4 +1,5 @@
 //! Opens a web app in its own Chromium window and records what happens there. F9 marks a bug.
+//! `show` and `line` read a recording.
 
 mod address;
 mod chromium;
@@ -10,9 +11,12 @@ mod page_messages;
 mod pipe;
 mod privacy;
 mod programs;
+mod reading;
 mod requests;
 mod session;
 mod settings;
+mod show;
+mod steps;
 mod tabs;
 mod targets;
 
@@ -20,8 +24,9 @@ use log::Recording;
 use page::Browser;
 use pipe::{Message, PipeError, next_message};
 use programs::Chromium;
+use reading::ReadError;
 use session::{Session, SessionError};
-use settings::{Settings, SettingsError};
+use settings::{Asked, RECORDINGS, Settings, SettingsError};
 use std::io::{self, BufReader, PipeWriter, Write};
 use std::process::ExitCode;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -44,6 +49,10 @@ enum Failure {
     ForPage(#[from] serde_json::Error),
     #[error(transparent)]
     Session(#[from] SessionError),
+    #[error(transparent)]
+    Read(#[from] ReadError),
+    #[error("the answer can't be written: {0}")]
+    Output(io::Error),
 }
 
 fn main() -> ExitCode {
@@ -57,10 +66,19 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), Failure> {
-    let settings = Settings::read()?;
+    match Asked::read()? {
+        Asked::Record(settings) => start(&settings),
+        Asked::Read(question, source) => {
+            let answer = show::answer(question, &reading::recording(source)?)?;
+            io::stdout().write_all(answer.as_bytes()).map_err(Failure::Output)
+        }
+    }
+}
+
+fn start(settings: &Settings) -> Result<(), Failure> {
     let profile = settings.folder.join("chromium");
     log::private_folder(&profile)?;
-    let recording = Recording::create(&settings.folder.join("recordings"))?;
+    let recording = Recording::create(&settings.folder.join(RECORDINGS))?;
     let Chromium { mut process, to, from } = programs::start_chromium(&settings.chromium, &profile)
         .map_err(|error| Failure::NoChromium(settings.chromium.display().to_string(), error))?;
     writeln!(io::stdout(), "Recording to {}", recording.folder().display())?;
@@ -79,7 +97,7 @@ fn run() -> Result<(), Failure> {
                 }
             }
         });
-        record(to, &inbox, recording, &settings)
+        record(to, &inbox, recording, settings)
     });
     let _status = process.wait()?;
     result
