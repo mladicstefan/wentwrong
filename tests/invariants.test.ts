@@ -100,8 +100,8 @@ void test(
 );
 
 void test(
-  "leaves out everything that could be real data, unless the app says it is made up",
-  record("", async (recorder) => {
+  "leaves out everything that could be real data with --real-data, whatever the file says",
+  record({ ...MADE_UP, flags: ["--real-data"] }, async (recorder) => {
     assert.deepEqual(await everything(recorder), []);
     const recording = (await recorder.lines()).join("\n");
     assert.match(recording, /"of":"RangeError"/u, "the kind of error is still there");
@@ -110,8 +110,14 @@ void test(
 );
 
 void test(
-  "saves all of it for made-up data",
-  record(MADE_UP, async (recorder) => {
+  "saves all of it, and the app's own names, without any setting",
+  record({}, async (recorder) => {
+    const { page, lines } = recorder;
+    await page.evaluate("document.getElementById('note').dataset.feature = 'own.name'");
+    await page.locator("#note").click();
+    await until("the name", async () =>
+      (await lines()).some((line) => line.includes('"id":"own.name"')) ? true : undefined,
+    );
     const all = `${PLANTED} TYPED`.split(" ").map((name) => `${name}-TEXT`);
     assert.deepEqual(await everything(recorder), all);
   }),
