@@ -58,6 +58,8 @@ pub(crate) enum ToPage {
         mark: MarkNumber,
         place: Place,
         words: WordsAre,
+        /// What the user can add to instead. The newest is first.
+        events: Vec<SavedEvent>,
     },
     Saved {
         folder: String,
@@ -67,6 +69,15 @@ pub(crate) enum ToPage {
     },
     /// To the frame where F9 was pressed, if the popup was in another one: the app gets its keys back.
     PopupClosed {},
+}
+
+/// An event with its words, as the popup lists it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct SavedEvent {
+    pub(crate) mark: MarkNumber,
+    /// Its beginning is enough to recognise it.
+    pub(crate) text: String,
 }
 
 /// Whether the open page belongs to the recording.
@@ -89,6 +100,11 @@ impl MarkNumber {
     pub(crate) fn folder(self) -> String {
         format!("event-{}", self.0)
     }
+
+    /// The same, if it was added to an earlier event.
+    pub(crate) fn folder_in(self, event: Self) -> String {
+        format!("{}/added-{}", event.folder(), self.0)
+    }
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -104,6 +120,8 @@ pub(crate) enum FromPage {
     },
     Described {
         text: Description,
+        /// An earlier event of this recording. `None` makes a new one.
+        adds_to: Option<MarkNumber>,
     },
     Cancelled {},
     /// Something was typed in a secret field of any page. It is only kept in memory.
@@ -320,6 +338,7 @@ mod tests {
             WordsAre::decl(&config),
             PageSettings::decl(&config),
             MarkNumber::decl(&config),
+            SavedEvent::decl(&config),
             Place::decl(&config),
             ToPage::decl(&config),
             Millis::decl(&config),

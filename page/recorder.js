@@ -86,9 +86,9 @@ var recorder = (() => {
     throw new TypeError("the settings are wrong");
   };
   var readMessage = (text) => {
-    const { kind, mark, place, words: words2, folder, because } = readFields(text);
-    if (kind === "open-popup" && typeof mark === "number" && (place === "recorded" || place === "elsewhere") && (words2 === "recorded" || words2 === "left-out")) {
-      return { kind, mark, place, words: words2 };
+    const { kind, mark, place, words: words2, folder, because, events } = readFields(text);
+    if (kind === "open-popup" && typeof mark === "number" && (place === "recorded" || place === "elsewhere") && (words2 === "recorded" || words2 === "left-out") && Array.isArray(events)) {
+      return { kind, mark, place, words: words2, events: events.map((event) => readEvent(event)) };
     }
     if (kind === "popup-closed") {
       return { kind };
@@ -101,8 +101,15 @@ var recorder = (() => {
     }
     throw new TypeError("the message is unknown");
   };
-  var readFields = (text) => {
-    const parsed = JSON.parse(text);
+  var readEvent = (event) => {
+    const { mark, text } = fieldsOf(event);
+    if (typeof mark === "number" && typeof text === "string") {
+      return { mark, text };
+    }
+    throw new TypeError("the event is wrong");
+  };
+  var readFields = (text) => fieldsOf(JSON.parse(text));
+  var fieldsOf = (parsed) => {
     if (typeof parsed !== "object" || parsed === null) {
       throw new TypeError("the message is not an object");
     }
@@ -147,6 +154,12 @@ var recorder = (() => {
     box-sizing: border-box; display: block; width: 100%; min-height: 6.5rem; padding: 10px 12px;
     font: inherit; color: inherit; background: var(--raised);
     border: 1px solid var(--field-line); border-radius: 9px; resize: vertical;
+  }
+  .belongs { font-size: 14px; margin: 14px 0 4px; }
+  select {
+    box-sizing: border-box; width: 100%; min-height: 44px; padding: 4px 10px; text-overflow: ellipsis;
+    font: inherit; color: inherit; background: var(--raised);
+    border: 1px solid var(--field-line); border-radius: 9px;
   }
   .included { font-size: 13px; color: var(--quiet); margin-top: 10px; }
   [role="status"]:not(:empty) { margin-top: 12px; font-size: 14px; }
@@ -200,12 +213,23 @@ var recorder = (() => {
       textContent: "What went wrong?"
     });
     const hint = make("p", { id: "hint", className: "included", textContent: included(opened) });
+    const target = make("select", { id: "event" }, [
+      make("option", { textContent: `New event ${opened.mark}` }),
+      ...opened.events.map(
+        ({ mark, text: said }) => make("option", { textContent: `Add to event ${mark}: ${said}` })
+      )
+    ]);
+    const belongs = make("div", { hidden: opened.events.length === 0 }, [
+      make("label", { htmlFor: "event", className: "belongs", textContent: "Save as" }),
+      target
+    ]);
+    const chosen = () => opened.events[target.selectedIndex - 1]?.mark ?? null;
     const status = make("p", { role: "status" });
     const leave = make("button", { type: "submit" });
     const save = make("button", { type: "submit", className: "main" });
     name(leave, "Cancel", "Esc");
     name(save, "Save", "Ctrl Enter");
-    const question = make("div", {}, [label, text, hint]);
+    const question = make("div", {}, [label, text, belongs, hint]);
     const form = make("form", { noValidate: true }, [
       question,
       status,
@@ -240,8 +264,9 @@ var recorder = (() => {
       } else if (state === "writing") {
         state = "saving";
         text.readOnly = true;
+        target.disabled = true;
         status.textContent = "Saving\u2026";
-        send({ kind: "described", text: text.value });
+        send({ kind: "described", text: text.value, adds_to: chosen() });
       }
     });
     const focused2 = innermostFocus();
@@ -262,13 +287,15 @@ var recorder = (() => {
         save.hidden = true;
         name(leave, "Close", "Esc");
         dialog.className = "saved";
-        title.textContent = `Event ${opened.mark} saved`;
+        const to = chosen();
+        title.textContent = to === null ? `Event ${opened.mark} saved` : `Saved to event ${to}`;
         status.textContent = folder;
         leave.focus();
       },
       notSaved: (because) => {
         state = "writing";
         text.readOnly = false;
+        target.disabled = false;
         status.textContent = `Not saved: ${because}`;
         text.focus();
       }

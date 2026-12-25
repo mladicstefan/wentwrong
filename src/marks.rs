@@ -7,9 +7,10 @@ use crate::chromium::{
 };
 use crate::log::{Dropped, LeftOut, Part, PartName, Recorded, Source, TabNumber, now};
 use crate::page::words;
-use crate::page_messages::{Description, MarkNumber, Millis, Place, Secrets, ToPage};
+use crate::page_messages::{Description, MarkNumber, Millis, Place, SavedEvent, Secrets, ToPage};
 use crate::pipe::PipeError;
 use crate::session::{Session, SessionError, Waiting};
+use crate::steps::shortened;
 use crate::targets::PageScript;
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -19,6 +20,8 @@ use std::time::{Duration, Instant};
 /// The app is stopped while the user waits for the popup, so it opens after this even without a screenshot.
 const POPUP_WAITS_AT_MOST: Duration = Duration::from_secs(3);
 const EVIDENCE_TAKES_AT_MOST: Duration = Duration::from_secs(20);
+/// Characters of an event in the list of the popup.
+const LISTED: usize = 40;
 const TRACE_BUFFER_KB: u32 = 64 * 1024;
 const TRACE_CHUNK: u32 = 1024 * 1024;
 const TRACED: [&str; 5] =
@@ -27,6 +30,8 @@ const TRACED: [&str; 5] =
 #[derive(Debug, Default)]
 pub(crate) struct Marks {
     last: u32,
+    /// Those with words, so the user can add to them. The newest is last.
+    events: Vec<SavedEvent>,
     open: Option<Mark>,
     /// The frame where F9 was pressed. It keeps keys from the app until the popup is gone.
     asked_in: Option<PageScript>,
@@ -43,6 +48,8 @@ struct Mark {
     top: PageScript,
     parts: BTreeMap<PartName, Part>,
     popup: Popup,
+    /// The earlier event that the user chose in the popup.
+    adds_to: Option<MarkNumber>,
     /// Missing parts count as failed after this.
     evidence_until: Instant,
 }
@@ -138,6 +145,7 @@ impl Session<'_> {
             top: top.clone(),
             parts,
             popup: Popup::WaitsForScreenshot { until: after(POPUP_WAITS_AT_MOST) },
+            adds_to: None,
             evidence_until: after(EVIDENCE_TAKES_AT_MOST),
         });
         // The page first, before the popup becomes a part of it.
@@ -206,8 +214,12 @@ impl Session<'_> {
         let Some(mark) = &mut self.marks.open else { return Ok(()) };
         if matches!(mark.popup, Popup::WaitsForScreenshot { .. }) && mark.parts.contains_key(&PartName::Screenshot) {
             mark.popup = Popup::Open;
-            let message =
-                ToPage::OpenPopup { mark: mark.number, place: mark.place, words: words(self.settings.app.data) };
+            let message = ToPage::OpenPopup {
+                mark: mark.number,
+                place: mark.place,
+                words: words(self.settings.app.data),
+                events: self.marks.events.iter().rev().cloned().collect(),
+            };
             let top = mark.top.clone();
             return self.tell_popup(&top, &message);
         }
@@ -215,6 +227,15 @@ impl Session<'_> {
             return Ok(());
         }
         let Some(mark) = self.marks.open.take() else { return Ok(()) };
+        self.add_evidence(mark)
+    }
+
+    fn add_evidence(&mut self, mark: Mark) -> Result<(), SessionError> {
+        if let Some(event) = mark.adds_to
+            && let Err(error) = self.recording.move_parts(mark.number, event)
+        {
+            self.problem(format!("{} stays outside {}: {error}", mark.number.folder(), event.folder()))?;
+        }
         let _ = self.add(now(), mark.source, &Recorded::Evidence { mark: mark.number, parts: mark.parts })?;
         self.recording.settle()?;
         self.tell_saved(&mark.top)
@@ -259,8 +280,14 @@ impl Session<'_> {
         self.on_popup_closed()
     }
 
-    pub(crate) fn on_described(&mut self, text: Description, script: &PageScript) -> Result<(), SessionError> {
-        let is_from_popup = |mark: &&mut Mark| mark.popup == Popup::Open && mark.top == *script;
+    pub(crate) fn on_described(
+        &mut self,
+        text: Description,
+        adds_to: Option<MarkNumber>,
+        script: &PageScript,
+    ) -> Result<(), SessionError> {
+        let is_there = adds_to.is_none_or(|event| self.marks.events.iter().any(|saved| saved.mark == event));
+        let is_from_popup = |mark: &&mut Mark| is_there && mark.popup == Popup::Open && mark.top == *script;
         let Some(mark) = self.marks.open.as_mut().filter(is_from_popup) else {
             let because = "this event is gone. Copy your text, then press Esc and F9 again".to_owned();
             let told = self.browser.tell(script, &ToPage::NotSaved { because })?;
@@ -268,15 +295,20 @@ impl Session<'_> {
             return Ok(());
         };
         mark.popup = Popup::Sent;
+        mark.adds_to = adds_to;
         let (number, source, top) = (mark.number, mark.source, mark.top.clone());
+        let event = SavedEvent { mark: number, text: shortened(&text.0, LISTED) };
         // On disk before anything else, so the words are safe even if the rest fails.
-        let written = self.add(now(), source, &Recorded::Described { mark: number, text });
+        let written = self.add(now(), source, &Recorded::Described { mark: number, text, adds_to });
         if let Err(error) = written.and_then(|_| self.recording.settle()) {
             self.tell_popup(&top, &ToPage::NotSaved { because: error.to_string() })?;
             if let Some(mark) = &mut self.marks.open {
                 mark.popup = Popup::Open;
             }
             return Ok(());
+        }
+        if adds_to.is_none() {
+            self.marks.events.push(event);
         }
         self.advance()
     }
@@ -295,8 +327,7 @@ impl Session<'_> {
             for part in PartName::ALL {
                 let _ = mark.parts.entry(part).or_insert_with(|| Part::Failed { because: lost.to_owned() });
             }
-            let _ = self.add(now(), mark.source, &Recorded::Evidence { mark: mark.number, parts: mark.parts })?;
-            return self.tell_saved(&mark.top);
+            return self.add_evidence(mark);
         }
         self.recording.delete_parts(mark.number)?;
         let _ = self.add(now(), mark.source, &Recorded::MarkDropped { mark: mark.number, because })?;

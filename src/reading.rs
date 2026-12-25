@@ -56,7 +56,7 @@ pub(crate) enum Event {
     SocketMessage { request: EventId, from: String, body: Body },
     SocketClosed { request: EventId },
     Mark { mark: MarkNumber, place: Place },
-    Described { mark: MarkNumber, text: Description },
+    Described { mark: MarkNumber, text: Description, adds_to: Option<MarkNumber> },
     Evidence { mark: MarkNumber, parts: BTreeMap<String, Part> },
     MarkDropped { mark: MarkNumber, because: String },
     Problem { because: String },
@@ -134,6 +134,10 @@ pub(crate) struct Found {
     pub(crate) description: Option<Description>,
     pub(crate) parts: BTreeMap<String, Part>,
     pub(crate) dropped: Option<String>,
+    /// The event that this mark was added to.
+    pub(crate) adds_to: Option<MarkNumber>,
+    /// The marks that were added to this one.
+    pub(crate) added: Vec<MarkNumber>,
     /// In the order in which it happened, without the mark.
     pub(crate) before: Vec<Line>,
     /// Lines that this version can't read. They may belong here.
@@ -245,6 +249,8 @@ fn find_mark(text: &str, whole: bool, mark: MarkNumber, time: Before) -> Option<
         description: None,
         parts: BTreeMap::new(),
         dropped: None,
+        adds_to: None,
+        added: Vec::new(),
         before: Vec::new(),
         unreadable: 0,
     };
@@ -263,10 +269,19 @@ fn find_mark(text: &str, whole: bool, mark: MarkNumber, time: Before) -> Option<
     }
     found.before.sort_by(|one, other| one.at.0.total_cmp(&other.at.0).then(one.id.cmp(&other.id)));
 
-    for line in text.get(start..)?.lines().filter(|line| line.contains(&hint)) {
+    for line in
+        text.get(start..)?.lines().filter(|line| line.contains(&hint) || line.contains("\"kind\":\"described\""))
+    {
         let Ok(line) = parse_line(line) else { continue };
-        if let Event::Described { mark: of, text } = line.event {
-            found.description = (of == mark).then_some(text).or(found.description);
+        if let Event::Described { mark: of, text, adds_to } = line.event {
+            if of == mark {
+                found.description = Some(text);
+                found.adds_to = adds_to;
+            } else {
+                // After "Not saved" the same mark is described again. The last words count.
+                found.added.retain(|added| *added != of);
+                found.added.extend(adds_to.filter(|event| *event == mark).map(|_| of));
+            }
         } else if let Event::Evidence { mark: of, parts } = line.event {
             found.parts = if of == mark { parts } else { found.parts };
         } else if let Event::MarkDropped { mark: of, because } = line.event {
