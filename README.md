@@ -21,7 +21,7 @@ event-1 "Order 1043 still says Waiting after I shipped it."
 The server answered 500, and line 4 of `orders.js` did not expect that.
 
 ## Install
-You need Linux, Chromium and Rust 1.100 or newer. It was tested with Chromium 159.
+You need Linux, Chromium and Rust 1.91 or newer, stable or nightly. It was tested with Chromium 159.
 
 ```sh
 cargo install --git https://github.com/mladicstefan/wentwrong
