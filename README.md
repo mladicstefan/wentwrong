@@ -21,12 +21,20 @@ A Chromium window opens and records only this address, in every tab, frame and w
 
 To see what happened in the 10 seconds before event 1, run `msai-bug-recorder show 1`. An AI can do the same, see [Reading it](RECORDING.md#reading-it).
 
-## Settings
-Typed text, page text, screenshots, what the app sends and what the server answers are left out unless `recorder.toml` in the app's folder says that all data is made up. Password, one-time code and card fields, logins and cookies are never recorded.
+## What is saved
+Everything, so that a report shows what was wrong: screenshots, the page, what you type, what the app sends and what the server answers. It stays on this computer, readable only by you, for 14 days. What you type into password, one-time code and card fields, and logins in headers, is left out. But if the page or the server shows a password again in plain text, or an answer holds a token, that is saved.
+
+**If the app can show real customers**, start it with `--real-data`. Then screenshots, page text, typed text and what is sent and answered are left out. Addresses, without what follows `?` or `#`, and your own names for controls are still saved. A warning at each start reminds you:
+
+```sh
+msai-bug-recorder http://localhost:3100 --real-data
+```
+
+A `recorder.toml` in the folder where you start it does the same for good, and names another attribute for controls. Nothing in it is needed:
 
 ```toml
-data = "made-up"                  # only if the app shows no real customers
-name-attribute = "data-feature"   # the attribute with your own names for controls, if there is one
+data = "may-be-real"              # the same as --real-data
+name-attribute = "data-testid"    # the attribute with your own names for controls. Without it: data-feature
 ```
 
 ## Read

@@ -20,6 +20,7 @@ mod steps;
 mod tabs;
 mod targets;
 
+use address::Data;
 use log::Recording;
 use page::Browser;
 use pipe::{Message, PipeError, next_message};
@@ -81,7 +82,18 @@ fn start(settings: &Settings) -> Result<(), Failure> {
     let recording = Recording::create(&settings.folder.join(RECORDINGS))?;
     let Chromium { mut process, to, from } = programs::start_chromium(&settings.chromium, &profile)
         .map_err(|error| Failure::NoChromium(settings.chromium.display().to_string(), error))?;
-    writeln!(io::stdout(), "Recording to {}", recording.folder().display())?;
+    let warning = match settings.app.data {
+        Data::MadeUp => {
+            "WARNING: does this app show personal data, such as names or emails of real people?
+Everything is saved: screenshots, the page, what you type, what the app sends and what the server answers.
+If it does, close the window, delete this recording and start again with --real-data, which leaves all of that out."
+        }
+        Data::MayBeReal => {
+            "Left out as personal data: screenshots, page text, typed text and answers of the server.
+Still saved: addresses without what follows ? or #, and your own names for controls."
+        }
+    };
+    writeln!(io::stdout(), "Recording to {}\n{warning}", recording.folder().display())?;
 
     // `record` owns `to`. When it ends, Chromium closes, and then the other thread ends too.
     let result = thread::scope(|scope| {
