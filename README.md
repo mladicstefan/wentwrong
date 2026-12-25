@@ -19,6 +19,8 @@ A Chromium window opens and records only this address, in every tab, frame and w
 | Ctrl Enter | Saves it |
 | Esc | Cancels |
 
+To see what happened in the 10 seconds before event 1, run `msai-bug-recorder show 1`. An AI can do the same, see [Reading it](RECORDING.md#reading-it).
+
 ## Settings
 Typed text, page text, screenshots, what the app sends and what the server answers are left out unless `recorder.toml` in the app's folder says that all data is made up. Password, one-time code and card fields, logins and cookies are never recorded.
 
