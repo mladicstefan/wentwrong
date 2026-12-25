@@ -2,6 +2,17 @@
 # Every check, the same here and in CI.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Temporary: why does Chromium not start here?
+cat /proc/sys/kernel/core_pattern /proc/sys/kernel/yama/ptrace_scope; env | grep -iE "chrom|xdg|home|breakpad"; ls -la /usr/bin/chromium
+try() { local name=$1; shift; local p; p=$(mktemp -d); echo "== $name"; "$@" timeout 8 chromium --headless --no-sandbox --user-data-dir="$p" --remote-debugging-port=0 about:blank 2>&1 | head -12 || true; }
+mkdir -p /tmp/a /tmp/b /tmp/c; touch /tmp/a/new /tmp/b/pending
+try plain env
+try new env BREAKPAD_DUMP_LOCATION=/tmp/a
+try pending env BREAKPAD_DUMP_LOCATION=/tmp/b
+try folder env BREAKPAD_DUMP_LOCATION=/tmp/c
+try xdg env XDG_CONFIG_HOME=/tmp/c
+try both env XDG_CONFIG_HOME=/tmp/c BREAKPAD_DUMP_LOCATION=/tmp/a
+exit 1
 
 # Pinned tools, built once into target/tools.
 export PATH="$PWD/target/tools/bin:$PATH"
