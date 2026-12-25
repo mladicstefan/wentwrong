@@ -13,7 +13,8 @@ import { tmpdir } from "node:os";
 const PROGRAM = path.resolve(import.meta.dirname, "../target/debug/wentwrong");
 const CHROMIUM = process.env["CHROMIUM"] ?? "chromium";
 
-const TRIES = 200;
+/** 30 seconds. On GitHub a crashing page took 8 to end, because the system writes down its memory. */
+const TRIES = 600;
 
 /** Asks again until there is an answer. */
 export const until = async <Found>(
