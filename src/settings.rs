@@ -14,10 +14,10 @@ pub(crate) const RECORDINGS: &str = "recordings";
 const REAL_DATA: &str = "--real-data";
 
 const USAGE: &str = "\
-msai-bug-recorder http://localhost:3100   records that app. F9 marks event 1, 2, 3
-    --real-data                           leaves out texts, screenshots and answers
-msai-bug-recorder show 1 [--before 10s]   shows what happened before event 1
-msai-bug-recorder line 633                shows line 633 of the recording in full
+wentwrong http://localhost:3100   records that app. F9 marks event 1, 2, 3
+    --real-data                   leaves out texts, screenshots and answers
+wentwrong show 1 [--before 10s]   shows what happened before event 1
+wentwrong line 633                shows line 633 of the recording in full
 show and line read the newest recording, or the one in --recording FOLDER";
 
 #[derive(Debug, thiserror::Error)]
@@ -151,7 +151,7 @@ fn state_folder() -> Result<PathBuf, SettingsError> {
     let state = folder_in("XDG_STATE_HOME")
         .or_else(|| folder_in("HOME").map(|home| home.join(".local/state")))
         .ok_or(SettingsError::NoHome)?;
-    Ok(state.join("msai-bug-recorder"))
+    Ok(state.join("wentwrong"))
 }
 
 impl Settings {
