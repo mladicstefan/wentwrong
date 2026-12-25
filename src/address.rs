@@ -1,5 +1,7 @@
 //! Web addresses. An [`Address`] is the only form in which one can reach the recording.
 
+use crate::credentials::{LEFT_OUT, clean_address};
+use crate::privacy::Privacy;
 use serde::Serialize;
 
 /// Whether the app shows only made-up data. Everything that could show real data depends on this.
@@ -18,6 +20,11 @@ pub(crate) enum Data {
 pub(crate) struct Origin(String);
 
 impl Origin {
+    /// Of a page, frame or worker, which can also be a file that the app made itself (`blob:`).
+    pub(crate) fn of_document(url: &str) -> Option<Self> {
+        Self::of(url.strip_prefix("blob:").unwrap_or(url))
+    }
+
     /// `None` for anything that is not a plain `http` or `https` address. A host that Chromium would
     /// rewrite matches nothing, so nothing is recorded there by mistake.
     pub(crate) fn of(url: &str) -> Option<Self> {
@@ -37,13 +44,17 @@ impl Origin {
     }
 }
 
-/// An address without what must not be saved: never a login, and what follows `?` or `#` only for made-up data.
+/// An address without what must not be saved: never a login or token, and what follows `?` or `#` only for made-up data.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub(crate) struct Address(String);
 
 impl Address {
-    pub(crate) fn new(url: &str, data: Data) -> Self {
+    pub(crate) fn into_text(self) -> String {
+        self.0
+    }
+
+    pub(crate) fn new(url: &str, privacy: &Privacy) -> Self {
         // A `data:` address holds the whole file, so only its type is an address.
         if let Some((kind, _)) = url.split_once(',').filter(|_| url.starts_with("data:")) {
             return Self(kind.to_owned());
@@ -55,16 +66,21 @@ impl Address {
             Some(format!("{scheme}://{host}{path}"))
         });
         let whole = without_login.unwrap_or_else(|| url.to_owned());
-        Self(match data {
-            Data::MadeUp => whole,
-            Data::MayBeReal => whole.split(['?', '#']).next().unwrap_or_default().to_owned(),
-        })
+        if privacy.holds_secret(&whole) {
+            return Self(
+                Origin::of(&whole).map_or_else(|| LEFT_OUT.to_owned(), |Origin(origin)| format!("{origin}/{LEFT_OUT}")),
+            );
+        }
+        Self(clean_address(match privacy.data() {
+            Data::MadeUp => &whole,
+            Data::MayBeReal => whole.split(['?', '#']).next().unwrap_or_default(),
+        }))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Address, Data, Origin};
+    use super::{Address, Data, Origin, Privacy};
 
     #[test]
     fn only_the_same_place_has_the_same_origin() {
@@ -92,16 +108,19 @@ mod tests {
 
     #[test]
     fn an_address_never_holds_what_must_not_be_saved() {
-        for data in [Data::MayBeReal, Data::MadeUp] {
+        let [real, made_up] = [Data::MayBeReal, Data::MadeUp].map(Privacy::new);
+        for privacy in [&real, &made_up] {
             for url in ["https://me:SECRET@a.example/b", "https://SECRET@a.example", "data:text/plain,SECRET"] {
-                let Address(saved) = Address::new(url, data);
+                let Address(saved) = Address::new(url, privacy);
                 assert!(!saved.contains("SECRET"), "{saved}");
             }
         }
+        let Address(saved) = Address::new("https://a.example/b;jsessionid=SECRET?c", &real);
+        assert!(!saved.contains("SECRET"), "{saved}");
         for url in ["https://a.example/b?SECRET", "https://a.example#SECRET", "/b?c#SECRET", "?SECRET"] {
-            let Address(saved) = Address::new(url, Data::MayBeReal);
+            let Address(saved) = Address::new(url, &real);
             assert!(!saved.contains("SECRET"), "{saved}");
-            let Address(saved) = Address::new(url, Data::MadeUp);
+            let Address(saved) = Address::new(url, &made_up);
             assert_eq!(saved, url);
         }
     }

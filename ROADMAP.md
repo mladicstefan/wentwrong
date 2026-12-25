@@ -29,7 +29,7 @@ Measured on MSAI in Chromium without a visible window, on a busy cloud machine. 
 | :--- | :--- | :--- |
 | Every mouse move, press, scroll, key and window size, with its element | 261 ms | About 7 bytes per event |
 | Console messages and errors | 237 ms | 0.7 KB |
-| Requests: address, status, time, and the code that sent it. No headers, and nothing the app sends | 235 ms | 3.5 KB |
+| Requests: address, status, time, and the code that sent it. Measured without headers and bodies | 235 ms | 3.5 KB |
 | **Call stack** of each error, also across `await`, timers and events (32 calls deep) | 257 ms | 0.3 KB more per error |
 | **Trace:** tasks, layout, painting, loading | 313 ms, about 20% more | 25 KB per second |
 | Call stacks over time inside the trace | Not measured together. Alone 278 ms | 44 KB per second with the trace |
@@ -40,7 +40,7 @@ Measured on MSAI in Chromium without a visible window, on a busy cloud machine. 
 
 - The async part matters: without it a test error showed 2 steps, with it also the function that waited and the click that began it.
 - Everything goes into one log file per recording, each event with its own ID, and F9 adds event 1, 2, 3 to it ([RECORDING.md](RECORDING.md)). Only the trace stays in memory until F9: its last 64 MB, which held 19 seconds on MSAI. Collecting it runs while you type your text.
-- **Left out:** video (the replay shows the same), memory snapshots (large, and they hold everything the page knows), cookies, storage, what the app sends to the server.
+- **Left out:** video (the replay shows the same), memory snapshots (large, and they hold everything the page knows), cookies, storage.
 
 ## Privacy
 The safe setting is the default, and one file in the app's own repository loosens it.
@@ -52,6 +52,9 @@ The safe setting is the default, and one file in the app's own repository loosen
 | Screenshot, page text and names of controls | Left out | Saved |
 | Addresses | Without what follows `?` or `#` | Whole |
 | The server's answers, which a replay needs | Left out | Saved, up to 5 MB each |
+| What the app sends, and WebSocket messages | Left out | Saved, up to 5 MB each, unless a typed password is in it |
+| Headers | Names only | Values only of headers known to be harmless |
+| Logins, tokens and cookies that the app sends | Never saved | Never saved |
 | Trace, console and error text | Trace left out. Only the error type and call stack | Saved |
 | Worker | Never starts by itself | Starts on sending |
 
@@ -65,7 +68,9 @@ MSAI can show real customers once a real system is connected. Use `made-up` only
 ## Invariants
 | Always true | Held by |
 | :--- | :--- |
-| What someone types in a password field never leaves the page script | Type: such a key has no field for its character. Test over many kinds of field |
+| What someone types in a password field never reaches the disk | Type: such a key has no field for its character, and the text itself can't be written as JSON. Test over many kinds of field |
+| What the app sends is saved only after it was compared with every typed password | Type: an address can't be made without it, and one function writes all bodies. Tests over the ways to write and to send one, also from another tab, frame or page |
+| Nothing that Chromium said is lost when the window closes | Test with 30 requests of 1 MB each |
 | Anything read from the browser or a file is checked before use | Lint: no `any`, no `as`, no `serde_json::Value` |
 | The popup never triggers the app, and the app never sees its keys | Test in a real browser |
 | Sending once starts at most one worker | Test: send twice, stop the program in between |
@@ -93,7 +98,7 @@ Sending starts `claude --bg` in the app's folder. The worker replays, writes a f
 **Done when** a bug planted in `msai-frontend` comes back as a failing test and a fix, and a worker that can't start leaves the report and a clear message.
 
 ### 4. Any web app
-Apps in other frameworks, several tabs, frames, shadow DOM, workers, and pages that load again.
+Apps in other frameworks. Tabs, frames, workers and WebSockets are already recorded, but their replay is not built.
 **Done when** the same recording and replay passes on small apps in React, Vue, Svelte, Angular and plain HTML without any setting for the framework.
 
 ### 5. Any website

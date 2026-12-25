@@ -3,6 +3,7 @@
 
 use crate::address::Origin;
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
 /// What the page script needs to know before it starts.
 #[derive(Debug, Serialize)]
@@ -46,9 +47,19 @@ impl TryFrom<String> for AttributeName {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub(crate) enum ToPage {
-    OpenPopup { mark: MarkNumber, place: Place, words: WordsAre },
-    Saved { folder: String },
-    NotSaved { because: String },
+    OpenPopup {
+        mark: MarkNumber,
+        place: Place,
+        words: WordsAre,
+    },
+    Saved {
+        folder: String,
+    },
+    NotSaved {
+        because: String,
+    },
+    /// To the frame where F9 was pressed, if the popup was in another one: the app gets its keys back.
+    PopupClosed {},
 }
 
 /// Whether the open page belongs to the recording.
@@ -70,15 +81,59 @@ pub(crate) struct MarkNumber(pub(crate) u32);
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) enum FromPage {
-    Inputs { inputs: Vec<TimedInput> },
-    MarkAsked { at: Millis, secrets: Secrets },
-    Described { text: Description },
+    Inputs {
+        inputs: Vec<TimedInput>,
+    },
+    MarkAsked {
+        at: Millis,
+        secrets: Secrets,
+    },
+    Described {
+        text: Description,
+    },
     Cancelled {},
+    /// Something was typed in a secret field of any page. It is only kept in memory.
+    SecretTyped {
+        field: FieldNumber,
+        by: TypedBy,
+        text: TypedText,
+    },
+    /// The same in a field that no script can read.
+    SecretUnseen {},
+    /// The popup is gone, after its words were sent.
+    Closed {},
 }
 
 impl FromPage {
     pub(crate) fn parse(text: &str) -> Result<Self, serde_json::Error> {
         serde_json::from_str(text)
+    }
+}
+
+/// Each page script counts the secret fields it has seen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(transparent)]
+pub(crate) struct FieldNumber(pub(crate) u32);
+
+/// An app can handle the keys itself and show dots or nothing, so the value alone isn't enough.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum TypedBy {
+    Value,
+    Keys,
+}
+
+/// Something typed in a secret field. It can't be written anywhere: not as JSON, and a debug text doesn't show it.
+#[derive(PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(transparent)]
+pub(crate) struct TypedText(pub(crate) String);
+
+impl fmt::Debug for TypedText {
+    fn fmt(&self, to: &mut fmt::Formatter<'_>) -> fmt::Result {
+        to.write_str("TypedText")
     }
 }
 
@@ -89,7 +144,7 @@ impl FromPage {
 pub(crate) enum Secrets {
     Hidden,
     Readable,
-    /// A frame is on the screen, and nothing sees into it yet.
+    /// A frame with another address is on the screen, and nothing sees into it.
     Unknown,
 }
 
@@ -124,7 +179,8 @@ pub(crate) struct TimedInput {
     pub(crate) input: Input,
 }
 
-/// Places keep their fractions. A replayed drag was a pixel off without them.
+/// Places count from the corner of the tab, also inside a frame.
+/// They keep their fractions. A replayed drag was a pixel off without them.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "input", rename_all = "kebab-case", deny_unknown_fields)]
@@ -198,7 +254,7 @@ pub(crate) enum Words {
 }
 
 /// A control, named in every way a replay or a reader could look for it.
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Element {
@@ -206,8 +262,21 @@ pub(crate) struct Element {
     id: Option<String>,
     role: String,
     name: Words,
-    /// Its place in the page, as a CSS selector.
+    /// Its place in the page, as a CSS selector. ` >>> ` goes into a frame or a component.
+    /// It begins with `?` inside a frame whose own page can't be seen.
     path: String,
+    /// `None` for a secret field, because some grow with their text.
+    bounds: Option<Bounds>,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Bounds {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
 }
 
 #[cfg(test)]
@@ -229,7 +298,11 @@ mod tests {
             Millis::decl(&config),
             Secrets::decl(&config),
             Description::decl(&config),
+            FieldNumber::decl(&config),
+            TypedBy::decl(&config),
+            TypedText::decl(&config),
             Words::decl(&config),
+            Bounds::decl(&config),
             Element::decl(&config),
             HeldKey::decl(&config),
             Held::decl(&config),
@@ -251,7 +324,7 @@ mod tests {
 
     #[test]
     fn a_message_with_a_wrong_or_extra_value_is_refused() {
-        let element = r#"{"id":null,"role":"button","name":{"is":"left-out"},"path":"body"}"#;
+        let element = r#"{"id":null,"role":"button","name":{"is":"left-out"},"path":"body","bounds":null}"#;
         let key = |key: &str| {
             format!(
                 r#"{{"kind":"inputs","inputs":[{{"at":1,"input":{{"input":"key-up","key":{key},"element":{element}}}}}]}}"#
