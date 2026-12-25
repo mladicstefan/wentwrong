@@ -23,7 +23,7 @@ const CODE = `
 const at = (id) => document.getElementById(id);
 globalThis.seen = [];
 const names = Object.keys(HTMLElement.prototype.__proto__).concat(Object.keys(window), Object.keys(HTMLElement.prototype))
-  .filter((name) => name.startsWith("on")).map((name) => name.slice(2));
+  .filter((name) => name.startsWith("on") && !name.startsWith("ondevice")).map((name) => name.slice(2));
 const more = ["focusin", "focusout", "textInput", "DOMActivate", "compositionstart", "compositionend"];
 for (const name of new Set([...names, ...more]))
   for (const target of [window, document]) target.addEventListener(name, (e) => seen.push(name + " " + (e.key ?? "")), true);
