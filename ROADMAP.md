@@ -1,0 +1,118 @@
+# Roadmap
+
+**Goal:** press F9 in any web app, say what went wrong, and an AI worker gets everything it needs to reproduce and fix it.
+
+MSAI comes first: steps 1 to 3 are tried on `msai-frontend`. Steps 4 and 5 are for other apps. Nothing in any step may depend on a framework, so the later steps widen the tool and don't rebuild it.
+
+## Shape
+| Part | Language | Does |
+| :--- | :--- | :--- |
+| Program | Rust | Opens Chromium, records, writes reports, replays, starts the worker |
+| Page script | TypeScript | Notes input and draws the popup. A browser page runs only JavaScript, so Rust can't do this part without extra weight |
+
+The program opens its own Chromium window with its own profile and talks to it over a private pipe (`--remote-debugging-pipe`). No other program can connect, as it could with a debugging port. It isn't an extension, because an extension can't start Claude Code without a second program installed beside it.
+
+**Tried on 25 December 2026** with throwaway code:
+
+| Question | Result |
+| :--- | :--- |
+| Can Rust do it? | Yes. Window, recording, F9, screenshot, popup and report on disk, in a visible Chromium 159 with real key presses. 0.7 MB, no `unsafe` of our own |
+| Without help from the app? | Yes, on a plain page with no ids and the strictest content policy (`default-src 'none'`) |
+| Can a recording be replayed? | 18 presses and keys on MSAI gave the same address, focus and text in 5 of 5 runs. Scrolling and dragging not tried |
+| Does the popup disturb the app? | No. Letters typed in it pressed none of MSAI's letter keys, also above an open dialog |
+| Are elements told apart without ids? | Role and visible name were unique for all 99 controls on three MSAI screens |
+
+## What a report holds
+Measured on MSAI in Chromium without a visible window, on a busy cloud machine. "Work" is the page's main thread for the same short script, median of 3 runs. Without recording it took 256 ms, and runs differed by up to 41 ms, so smaller differences mean nothing.
+
+| Part | Work | Size, compressed |
+| :--- | :--- | :--- |
+| Every mouse move, press, scroll, key and window size, with its element | 261 ms | About 7 bytes per event |
+| Console messages and errors | 237 ms | 0.7 KB |
+| Requests: address, status, time, and the code that sent it. No headers or bodies | 235 ms | 3.5 KB |
+| **Call stack** of each error, also across `await`, timers and events (32 calls deep) | 257 ms | 0.3 KB more per error |
+| **Trace:** tasks, layout, painting, loading | 313 ms, about 20% more | 25 KB per second |
+| Call stacks over time inside the trace | Not measured together. Alone 278 ms | 44 KB per second with the trace |
+| Screenshot before the popup | 130 to 200 ms, once | 60 KB |
+| Page structure (DOM) | 13 to 19 ms, once | 38 to 47 KB |
+| Accessibility tree | 26 to 46 ms, once | 7 to 17 KB |
+| Your text, versions of app and browser, window size | None | Under 1 KB |
+
+- The async part matters: without it a test error showed 2 steps, with it also the function that waited and the click that began it.
+- Kept in memory: the last 2 minutes, and the last 30 seconds of the trace, about 1.3 MB compressed. Collecting 15 seconds of trace took 0.7 to 1.3 s, so it runs while you type your text.
+- **Left out:** video (the replay shows the same), memory snapshots (large, and they hold everything the page knows), cookies, storage, request bodies.
+
+## Privacy
+The safe setting is the default, and one file in the app's own repository loosens it.
+
+| | Default, any website | `data = "made-up"` in the app's `recorder.toml` |
+| :--- | :--- | :--- |
+| Typed characters | Saved as "a character" | Saved |
+| Password fields, one-time codes, card fields | Never saved | Never saved |
+| Screenshot, page text and names of controls | Left out | Saved |
+| Addresses | Without what follows `?` or `#` | Whole |
+| Trace, console and error text | Trace left out. Only the error type and call stack | Saved |
+| Worker | Never starts by itself | Starts on sending |
+
+- Recording covers only the address the program was started with. Other addresses in the same window are not recorded, and the popup says so.
+- Reports stay on this computer, readable only by you, for 14 days. A worker sends what it reads to Anthropic.
+- A website's text can contain instructions for an AI. The worker gets it marked as data.
+
+MSAI can show real customers once a real system is connected. Use `made-up` only with the example server or made-up customers.
+
+## Invariants
+| Always true | Held by |
+| :--- | :--- |
+| What someone types in a password field never leaves the page script | Type: such a key has no field for its character. Test over many kinds of field |
+| Anything read from the browser or a file is checked before use | Lint: no `any`, no `as`, no `serde_json::Value` |
+| The popup never triggers the app, and the app never sees its keys | Test in a real browser |
+| Sending once starts at most one worker | Test: send twice, stop the program in between |
+| A report that was sent is on disk before a worker starts | Test: the worker can't start |
+| A report says what is missing or cut off | Type: every part is "recorded", "left out" or "failed, because" |
+| The worker never commits, pushes or merges by itself | Its instructions, and a test with a planted bug. Claude Code's own permission rules back it up |
+
+## Steps
+Each step ends with something you can use.
+
+### 0. Rules before code
+The lint rules of `LINTS.md`, one check command, and the proof that every rule fires.
+**Done when** each rule has a case that fails, and the check runs in one command here and on your computer.
+
+### 1. Record and report (MSAI)
+Window, recording, call stacks, trace, F9, popup, report on disk, `recorder.toml`, the privacy table above.
+**Done when** you press F9 on `msai-frontend` and get a complete report, a password typed on a test page is nowhere on disk, and the popup passes with keyboard only, 400% zoom and a screen reader's tree.
+
+### 2. Replay (MSAI)
+Plays a report again in a new window, scrolling and dragging included, and says where the result first differs.
+**Done when** 10 recordings, two of them dragging in the job builder, end the same in 5 of 5 runs each against the example server.
+
+### 3. Worker (MSAI)
+Sending starts `claude --bg` in the app's folder. The worker replays, writes a failing test, fixes, and stops before the commit.
+**Done when** a bug planted in `msai-frontend` comes back as a failing test and a fix, and a worker that can't start leaves the report and a clear message.
+
+### 4. Any web app
+Apps in other frameworks, several tabs, frames, shadow DOM, workers, and pages that load again.
+**Done when** the same recording and replay passes on small apps in React, Vue, Svelte, Angular and plain HTML without any setting for the framework.
+
+### 5. Any website
+Websites whose server and code we don't have. The replay answers requests from the recording, and types what was typed. The default saves neither, so you allow both for one report at a time.
+**Done when** a bug on a website is replayed without internet, and the default setting leaks none of 20 planted secrets.
+
+## Choices taken for you
+You asked to skip the questions, so each of these is the recommended option. The reasons are in the closed issues of the [decision map](https://github.com/mladicstefan/msai-bug-recorder/issues/1). Reopen one to overrule it.
+
+- [Which form does the recorder have?](https://github.com/mladicstefan/msai-bug-recorder/issues/2): Program with its own Chromium window
+- [Which language?](https://github.com/mladicstefan/msai-bug-recorder/issues/3): Rust, with TypeScript inside the page
+- [How is an element named on any website?](https://github.com/mladicstefan/msai-bug-recorder/issues/4): Role and visible name, plus the app's own id
+- [What goes into a report?](https://github.com/mladicstefan/msai-bug-recorder/issues/5): Input, stacks, trace, requests, screenshot, page structure
+- [What may be recorded on a website we don't know?](https://github.com/mladicstefan/msai-bug-recorder/issues/6): Safe by default, opened up per app
+- [How does a report start an AI worker?](https://github.com/mladicstefan/msai-bug-recorder/issues/7): Claude Code in the background on your computer
+- [Which lint rules apply?](https://github.com/mladicstefan/msai-bug-recorder/issues/8): Lauren Tan's Oxlint setup plus the MSAI rules
+- [In which order is it built?](https://github.com/mladicstefan/msai-bug-recorder/issues/9): Rules, record, replay, worker, any app, any website
+
+## Still open
+- [Does it work on your computer?](https://github.com/mladicstefan/msai-bug-recorder/issues/10)
+- [How should the popup look and what does it say after sending?](https://github.com/mladicstefan/msai-bug-recorder/issues/11)
+- [How does a worker behave on a real bug?](https://github.com/mladicstefan/msai-bug-recorder/issues/12)
+- [How do scrolling and dragging replay the same way?](https://github.com/mladicstefan/msai-bug-recorder/issues/13)
+- [Which replay method do we take?](https://github.com/mladicstefan/msai-bug-recorder/issues/14)
