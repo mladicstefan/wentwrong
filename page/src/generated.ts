@@ -20,11 +20,11 @@ export type MarkNumber = number;
 
 export type Place = "recorded" | "elsewhere";
 
-export type ToPage = { "kind": "open-popup", mark: MarkNumber, place: Place, words: WordsAre, } | { "kind": "saved", mark: MarkNumber, folder: string, } | { "kind": "not-saved", because: string, };
+export type ToPage = { "kind": "open-popup", mark: MarkNumber, place: Place, words: WordsAre, } | { "kind": "saved", folder: string, } | { "kind": "not-saved", because: string, };
 
 export type Millis = number;
 
-export type Secrets = "hidden" | "readable";
+export type Secrets = "hidden" | "readable" | "unknown";
 
 export type Description = string;
 

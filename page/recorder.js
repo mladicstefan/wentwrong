@@ -41,8 +41,8 @@ var recorder = (() => {
     if (kind === "open-popup" && typeof mark === "number" && (place === "recorded" || place === "elsewhere") && (words2 === "recorded" || words2 === "left-out")) {
       return { kind, mark, place, words: words2 };
     }
-    if (kind === "saved" && typeof mark === "number" && typeof folder === "string") {
-      return { kind, mark, folder };
+    if (kind === "saved" && typeof folder === "string") {
+      return { kind, folder };
     }
     if (kind === "not-saved" && typeof because === "string") {
       return { kind, because };
@@ -65,10 +65,12 @@ var recorder = (() => {
     font: 16px/1.5 system-ui, sans-serif;
     border: 2px solid; border-radius: 8px; box-shadow: 0 8px 32px rgb(0 0 0 / 40%);
     box-sizing: border-box; width: min(30rem, 100vw - 16px); max-height: calc(100vh - 16px);
-    padding: 16px; margin: auto 16px 16px auto; overflow: auto;
+    padding: 16px; margin: auto 16px 16px auto;
   }
   @media (width < 34rem) { dialog { margin: auto; } }
   dialog::backdrop { background: rgb(0 0 0 / 20%); }
+  /* The wheel must not scroll the app behind the popup. */
+  dialog, dialog::backdrop { overflow: auto; overscroll-behavior: contain; }
   h2 { font-size: 1.25rem; margin: 0 0 8px; }
   p { margin: 8px 0; overflow-wrap: anywhere; }
   label { display: block; font-weight: 600; margin-bottom: 8px; }
@@ -101,8 +103,7 @@ var recorder = (() => {
     });
     const text = make("textarea", {
       id: "text",
-      required: true,
-      ariaDescribedByElements: []
+      required: true
     });
     const label = make("label", {
       htmlFor: "text",
@@ -122,6 +123,14 @@ var recorder = (() => {
     dialog.setAttribute("aria-labelledby", "title");
     text.setAttribute("aria-describedby", "hint");
     let state = "writing";
+    const finish = () => {
+      if (state === "writing") {
+        send({ kind: "cancelled" });
+      }
+      host.remove();
+      closed();
+    };
+    dialog.addEventListener("close", finish);
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       if (event.submitter === leave) {
@@ -136,13 +145,6 @@ var recorder = (() => {
         send({ kind: "described", text: text.value });
       }
     });
-    dialog.addEventListener("close", () => {
-      if (state === "writing") {
-        send({ kind: "cancelled" });
-      }
-      host.remove();
-      closed();
-    });
     root.append(dialog);
     document.documentElement.append(host);
     dialog.showModal();
@@ -152,7 +154,11 @@ var recorder = (() => {
         form.requestSubmit(save);
       },
       leave: () => {
-        form.requestSubmit(leave);
+        if (host.isConnected) {
+          dialog.close();
+        } else {
+          finish();
+        }
       },
       saved: (folder) => {
         state = "saved";
@@ -171,41 +177,6 @@ var recorder = (() => {
       }
     };
   };
-
-  // page/src/secrets.ts
-  var SECRET_AUTOCOMPLETE = /(?:^|\s)(?:cc-\S+|current-password|new-password|one-time-code)(?:\s|$)/iu;
-  var wasPassword = /* @__PURE__ */ new WeakSet();
-  var isPassword = (element) => element instanceof HTMLInputElement && element.type === "password";
-  var isSecret = (element) => {
-    if (isPassword(element)) {
-      wasPassword.add(element);
-    }
-    return wasPassword.has(element) || SECRET_AUTOCOMPLETE.test(element.getAttribute("autocomplete") ?? "");
-  };
-  var watchPasswordFields = () => {
-    new MutationObserver((changes) => {
-      for (const { target, oldValue } of changes) {
-        if (target instanceof Element && oldValue?.toLowerCase() === "password") {
-          wasPassword.add(target);
-        }
-      }
-    }).observe(document, {
-      attributeFilter: ["type"],
-      attributeOldValue: true,
-      subtree: true
-    });
-  };
-  var mayHideField = (element) => element.localName.includes("-") || element instanceof HTMLElement && element.tabIndex < 0 && !element.hasAttribute("tabindex") && !element.isContentEditable && element !== document.body && element !== document.documentElement;
-  var everyElement = (root) => {
-    const elements = [...root.querySelectorAll("*")];
-    const inside = elements.flatMap(
-      ({ shadowRoot }) => shadowRoot === null ? [] : everyElement(shadowRoot)
-    );
-    return elements.concat(inside);
-  };
-  var secretsAreReadable = () => everyElement(document).some(
-    (element) => (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) && isSecret(element) && !isPassword(element) && element.value !== ""
-  );
 
   // page/src/element.ts
   var CONTROLS = "a[href], button, input, select, textarea, summary, label, [contenteditable], [role], [tabindex]";
@@ -245,7 +216,7 @@ var recorder = (() => {
     const name = candidates.map((text) => (text ?? "").replaceAll(/\s+/gu, " ").trim()).find(Boolean);
     return (name ?? "").slice(0, LONGEST_NAME);
   };
-  var isField = (element) => element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement || element instanceof HTMLElement && element.isContentEditable || isSecret(element);
+  var isField = (element) => element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement || element instanceof HTMLElement && element.isContentEditable;
   var labelsOf = (element) => {
     const labels = element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement || element instanceof HTMLButtonElement ? [...element.labels ?? []] : [];
     return labels.map((label) => label.textContent).join(" ");
@@ -270,6 +241,63 @@ var recorder = (() => {
     }
   };
 
+  // page/src/secrets.ts
+  var SECRET_AUTOCOMPLETE = /(?:^|\s)(?:cc-\S+|current-password|new-password|one-time-code)(?:\s|$)/iu;
+  var SECRET_NAME = /passw|pwd|card.?num|cvc|cvv|one.?time.?code|(?:^|[^a-z])otp/iu;
+  var wasPassword = /* @__PURE__ */ new WeakSet();
+  var isPassword = (element) => element instanceof HTMLInputElement && element.type === "password";
+  var isSecret = (element) => {
+    if (isPassword(element)) {
+      wasPassword.add(element);
+    }
+    return wasPassword.has(element) || SECRET_AUTOCOMPLETE.test(element.getAttribute("autocomplete") ?? "") || element instanceof HTMLInputElement && SECRET_NAME.test(`${element.name} ${element.id}`);
+  };
+  var watchPasswordFields = () => {
+    new MutationObserver((changes) => {
+      for (const { target, oldValue } of changes) {
+        if (target instanceof Element && oldValue?.toLowerCase() === "password") {
+          wasPassword.add(target);
+        }
+      }
+    }).observe(document, {
+      attributeFilter: ["type"],
+      attributeOldValue: true,
+      subtree: true
+    });
+    for (const name of ["focusin", "pointerdown"]) {
+      addEventListener(
+        name,
+        (event) => {
+          const [field] = event.composedPath();
+          if (field instanceof Element && isPassword(field)) {
+            wasPassword.add(field);
+          }
+        },
+        { capture: true, passive: true }
+      );
+    }
+  };
+  var mayHideField = (element) => element.localName.includes("-") || element instanceof HTMLElement && element.tabIndex < 0 && !element.hasAttribute("tabindex") && !element.isContentEditable && element !== document.body && element !== document.documentElement;
+  var everyElement = (root) => {
+    const elements = [...root.querySelectorAll("*")];
+    const inside = elements.flatMap(
+      ({ shadowRoot }) => shadowRoot === null ? [] : everyElement(shadowRoot)
+    );
+    return elements.concat(inside);
+  };
+  var isReadable = (element) => (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) && isSecret(element) && !isPassword(element) && element.value !== "";
+  var isVisibleFrame = (element) => {
+    const { width, height } = element.getBoundingClientRect();
+    return element.localName === "iframe" && width > 0 && height > 0;
+  };
+  var secretsOnScreen = () => {
+    const elements = everyElement(document);
+    if (elements.some((element) => isReadable(element))) {
+      return "readable";
+    }
+    return elements.some((element) => isVisibleFrame(element)) ? "unknown" : "hidden";
+  };
+
   // page/src/input.ts
   var MOVES_WAIT_MS = 250;
   var INSERTED_WITHOUT_KEYS = /* @__PURE__ */ new Set([
@@ -282,6 +310,7 @@ var recorder = (() => {
   var timeOf = (event) => Math.round(performance.timeOrigin + event.timeStamp);
   var queue = [];
   var lastSecret = null;
+  var secretKeys = /* @__PURE__ */ new Set();
   var flush = () => {
     if (queue.length > 0) {
       send({ kind: "inputs", inputs: queue });
@@ -312,10 +341,15 @@ var recorder = (() => {
   });
   var keyOf = (event, target, settings) => {
     const { key, code } = event;
+    const isRest = event.type === "keyup" ? secretKeys.delete(code) : event.repeat && secretKeys.has(code);
+    if (isRest) {
+      return void 0;
+    }
     const leavesField = key === "Enter" || key === "Tab" || key === "Escape";
     if (!leavesField && (isSecret(target) || mayHideField(target))) {
       const known = lastSecret === target;
       lastSecret = target;
+      secretKeys.add(code);
       return known ? void 0 : { is: "secret" };
     }
     lastSecret = null;
@@ -328,18 +362,18 @@ var recorder = (() => {
   var noteSize = (at) => {
     note(at, { input: "size", width: innerWidth, height: innerHeight, scale: devicePixelRatio });
   };
-  var recordInput = (settings, isPaused) => {
-    const listen = (name, listener) => {
-      addEventListener(
-        name,
-        (event) => {
-          if (event.isTrusted && !isPaused()) {
-            listener(event, timeOf(event));
-          }
-        },
-        { capture: true, passive: true }
-      );
-    };
+  var listen = (name, listener) => {
+    addEventListener(
+      name,
+      (event) => {
+        if (event.isTrusted) {
+          listener(event, timeOf(event));
+        }
+      },
+      { capture: true, passive: true }
+    );
+  };
+  var recordInput = (settings) => {
     const notePress = (input, event, at) => {
       note(at, {
         input,
@@ -374,7 +408,10 @@ var recorder = (() => {
       });
     });
     listen("scroll", (event, at) => {
-      const target = event.target instanceof Element ? event.target : document.documentElement;
+      const target = targetOf(event);
+      if (isSecret(target)) {
+        return;
+      }
       const [left, top] = [Math.round(target.scrollLeft), Math.round(target.scrollTop)];
       note(at, {
         input: "scroll",
@@ -426,43 +463,61 @@ var recorder = (() => {
   click dblclick auxclick contextmenu wheel dragstart drop
   touchstart touchmove touchend touchcancel gotpointercapture lostpointercapture
   focus blur focusin focusout
+  textInput selectstart selectionchange beforecopy beforecut beforepaste
+  pointerrawupdate scroll scrollend DOMActivate
 `;
+  var RELEASES = /* @__PURE__ */ new Set(["pointerup", "mouseup", "pointercancel", "touchend", "touchcancel"]);
   var makeShield = (onKey2) => {
     let up = false;
     const held = /* @__PURE__ */ new Set();
-    const belongsToPopup = (event) => {
-      if (!(event instanceof KeyboardEvent)) {
-        return up;
-      }
+    let isPressedInApp = false;
+    const hidesKey = (event) => {
       const isNewPress = event.type === "keydown" && !event.repeat;
       const isMine = onKey2(event);
+      const wasHeld = held.has(event.code);
       if (up || isMine) {
         if (event.type === "keydown") {
           held.add(event.code);
         }
-        return true;
+        return event.type !== "keyup" || wasHeld || isMine;
       }
-      const wasHeld = held.has(event.code) && !isNewPress;
       if (isNewPress || event.type === "keyup") {
         held.delete(event.code);
       }
-      if (wasHeld) {
+      if (wasHeld && !isNewPress) {
         event.preventDefault();
+        return true;
       }
-      return wasHeld;
+      return false;
     };
-    for (const name of HIDDEN_FROM_APP.trim().split(/\s+/u)) {
-      addEventListener(
-        name,
-        (event) => {
-          if (event.isTrusted && belongsToPopup(event)) {
-            event.stopImmediatePropagation();
-          }
-        },
-        { capture: true, passive: !name.startsWith("key") }
-      );
-    }
+    const hides = (event) => {
+      if (event instanceof KeyboardEvent) {
+        return hidesKey(event);
+      }
+      const isRelease = RELEASES.has(event.type);
+      const endsInApp = isRelease && isPressedInApp;
+      if (event.type === "pointerdown") {
+        isPressedInApp = !up;
+      } else if (isRelease && event.type !== "pointerup") {
+        isPressedInApp = false;
+      }
+      return up && !endsInApp;
+    };
+    const start = () => {
+      for (const name of HIDDEN_FROM_APP.trim().split(/\s+/u)) {
+        addEventListener(
+          name,
+          (event) => {
+            if (event.isTrusted && hides(event)) {
+              event.stopImmediatePropagation();
+            }
+          },
+          { capture: true, passive: !name.startsWith("key") }
+        );
+      }
+    };
     return {
+      start,
       isUp: () => up,
       raise: () => {
         up = true;
@@ -517,7 +572,7 @@ var recorder = (() => {
         send({
           kind: "mark-asked",
           at: Math.round(performance.timeOrigin + event.timeStamp),
-          secrets: secretsAreReadable() ? "readable" : "hidden"
+          secrets: secretsOnScreen()
         });
       }
     } else if (popup === void 0 && shield.isUp()) {
@@ -536,10 +591,17 @@ var recorder = (() => {
     const message = readMessage(text);
     switch (message.kind) {
       case "open-popup": {
-        popup = openPopup(message, () => {
-          popup = void 0;
-          shield.lower();
-        });
+        try {
+          popup = openPopup(message, () => {
+            popup = void 0;
+            shield.lower();
+          });
+        } finally {
+          if (popup === void 0) {
+            shield.lower();
+            send({ kind: "cancelled" });
+          }
+        }
         break;
       }
       case "saved": {
@@ -554,9 +616,10 @@ var recorder = (() => {
   };
   if (globalThis.window === globalThis.window.top) {
     const settings = readSettings(recorderSettings);
+    shield.start();
     if (location.origin === settings.origin) {
       watchPasswordFields();
-      recordInput(settings, shield.isUp);
+      recordInput(settings);
     }
   }
   return __toCommonJS(main_exports);

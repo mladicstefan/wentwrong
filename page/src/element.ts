@@ -1,6 +1,5 @@
 // How a control is named, without any help from the app.
 import type { Element as Named, PageSettings, Words } from "./generated.ts";
-import { isSecret } from "./secrets.ts";
 
 const CONTROLS =
   "a[href], button, input, select, textarea, summary, label, [contenteditable], [role], [tabindex]";
@@ -54,8 +53,7 @@ const isField = (element: Element): boolean =>
   element instanceof HTMLInputElement ||
   element instanceof HTMLTextAreaElement ||
   element instanceof HTMLSelectElement ||
-  (element instanceof HTMLElement && element.isContentEditable) ||
-  isSecret(element);
+  (element instanceof HTMLElement && element.isContentEditable);
 
 const labelsOf = (element: Element): string => {
   const labels =

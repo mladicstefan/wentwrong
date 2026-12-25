@@ -78,18 +78,20 @@ impl Marks {
 
 impl Session<'_> {
     pub(crate) fn on_mark(&mut self, at: Millis, secrets: Secrets, context: &ContextId) -> Result<(), SessionError> {
-        self.drop_mark(Dropped::Cancelled)?;
+        self.drop_mark(Dropped::PressedAgain)?;
         self.marks.last = self.marks.last.saturating_add(1);
         let number = MarkNumber(self.marks.last);
         let _ = self.add(at, &Recorded::Mark { mark: number, place: self.place })?;
 
         let all = |because| PartName::ALL.map(|part| (part, Part::LeftOut { because })).into();
+        let pictures = |because| {
+            [PartName::Screenshot, PartName::Accessibility].map(|part| (part, Part::LeftOut { because })).into()
+        };
         let parts = match (self.data(), self.place, secrets) {
             (Data::MayBeReal, ..) => all(LeftOut::DataMayBeReal),
             (Data::MadeUp, Place::Elsewhere, _) => all(LeftOut::PageIsElsewhere),
-            (Data::MadeUp, Place::Recorded, Secrets::Readable) => [PartName::Screenshot, PartName::Accessibility]
-                .map(|part| (part, Part::LeftOut { because: LeftOut::PasswordOnScreen }))
-                .into(),
+            (Data::MadeUp, Place::Recorded, Secrets::Readable) => pictures(LeftOut::PasswordOnScreen),
+            (Data::MadeUp, Place::Recorded, Secrets::Unknown) => pictures(LeftOut::FrameOnScreen),
             (Data::MadeUp, Place::Recorded, Secrets::Hidden) => BTreeMap::new(),
         };
         let start = Instant::now();
@@ -137,7 +139,8 @@ impl Session<'_> {
         part: PartName,
         bytes: Result<Vec<u8>, PipeError>,
     ) -> Result<(), SessionError> {
-        if self.marks.open.as_ref().is_none_or(|open| open.number != mark) {
+        // Too late: the mark is gone, or this part already counts as failed.
+        if self.marks.open.as_ref().is_none_or(|open| open.number != mark || open.parts.contains_key(&part)) {
             return Ok(());
         }
         let saved = bytes.map_err(|error| error.to_string()).and_then(|bytes| {
@@ -176,7 +179,7 @@ impl Session<'_> {
         let _ = self.add(now(), &Recorded::Evidence { mark: mark.number, parts: mark.parts })?;
         self.recording.settle()?;
         let folder = self.recording.folder().display().to_string();
-        let told = self.page.tell(&mark.context, &ToPage::Saved { mark: mark.number, folder })?;
+        let told = self.page.tell(&mark.context, &ToPage::Saved { folder })?;
         self.wait_for(told, Waiting::Popup);
         Ok(())
     }
@@ -204,9 +207,13 @@ impl Session<'_> {
     pub(crate) fn drop_mark(&mut self, because: Dropped) -> Result<(), SessionError> {
         let Some(mut mark) = self.marks.open.take() else { return Ok(()) };
         if mark.popup == Popup::Sent {
+            let lost = match because {
+                Dropped::Cancelled | Dropped::PressedAgain => "F9 was pressed again before it was saved",
+                Dropped::PageWasLoadedAgain => "the page was loaded again before it was saved",
+                Dropped::ChromiumClosed => "Chromium was closed before it was saved",
+            };
             for part in PartName::ALL {
-                let _ =
-                    mark.parts.entry(part).or_insert_with(|| Part::Failed { because: "the page was gone".to_owned() });
+                let _ = mark.parts.entry(part).or_insert_with(|| Part::Failed { because: lost.to_owned() });
             }
             let _ = self.add(now(), &Recorded::Evidence { mark: mark.number, parts: mark.parts })?;
             return Ok(());
@@ -235,7 +242,7 @@ impl Session<'_> {
     pub(crate) fn trace_only_the_app(&mut self) -> Result<(), SessionError> {
         match (&self.marks.trace, self.place, self.data()) {
             (Trace::Off, Place::Recorded, Data::MadeUp) => {
-                let started = self.page.send_to_browser(&StartTracing {
+                let started = self.page.send(&StartTracing {
                     transfer_mode: "ReturnAsStream",
                     stream_compression: "gzip",
                     trace_config: TraceConfig {
@@ -258,15 +265,11 @@ impl Session<'_> {
         if matches!(self.marks.trace, Trace::Running) {
             return self.end_trace(Some(mark));
         }
-        self.finish_part(
-            mark,
-            PartName::Trace,
-            Err("no trace was running, the last one was still being saved".to_owned()),
-        )
+        self.finish_part(mark, PartName::Trace, Err("no trace was running yet".to_owned()))
     }
 
     fn end_trace(&mut self, mark: Option<MarkNumber>) -> Result<(), SessionError> {
-        let asked = self.page.send_to_browser(&EndTracing {})?;
+        let asked = self.page.send(&EndTracing {})?;
         self.wait_for(asked, Waiting::TraceEnd);
         self.marks.trace = Trace::Ending { mark };
         Ok(())
@@ -297,14 +300,14 @@ impl Session<'_> {
 
     fn read_trace(&mut self) -> Result<(), SessionError> {
         if let Trace::Reading { stream, .. } = &self.marks.trace {
-            let asked = self.page.send_to_browser(&ReadStream { handle: stream, size: TRACE_CHUNK })?;
+            let asked = self.page.send(&ReadStream { handle: stream, size: TRACE_CHUNK })?;
             self.wait_for(asked, Waiting::TraceChunk);
         }
         Ok(())
     }
 
     fn close_trace(&mut self, stream: &StreamHandle) -> Result<(), SessionError> {
-        let asked = self.page.send_to_browser(&CloseStream { handle: stream })?;
+        let asked = self.page.send(&CloseStream { handle: stream })?;
         self.wait_for(asked, Waiting::TraceClosed);
         self.trace_only_the_app()
     }

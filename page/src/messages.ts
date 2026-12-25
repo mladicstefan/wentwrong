@@ -30,8 +30,8 @@ export const readMessage = (text: string): ToPage => {
   ) {
     return { kind, mark, place, words };
   }
-  if (kind === "saved" && typeof mark === "number" && typeof folder === "string") {
-    return { kind, mark, folder };
+  if (kind === "saved" && typeof folder === "string") {
+    return { kind, folder };
   }
   if (kind === "not-saved" && typeof because === "string") {
     return { kind, because };

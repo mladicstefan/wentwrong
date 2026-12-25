@@ -17,6 +17,8 @@ const timeOf = (event: Event): number => Math.round(performance.timeOrigin + eve
 
 let queue: TimedInput[] = [];
 let lastSecret: Element | null = null;
+/** Keys that went down in a secret field. Fast typists release them in the next one. */
+const secretKeys = new Set<string>();
 
 export const flush = (): void => {
   if (queue.length > 0) {
@@ -59,10 +61,16 @@ const placeOf = (event: MouseEvent): { x: number; y: number } => ({
 /** `undefined`: nothing to note, because it would tell more about a secret. */
 const keyOf = (event: KeyboardEvent, target: Element, settings: PageSettings): Key | undefined => {
   const { key, code } = event;
+  const isRest =
+    event.type === "keyup" ? secretKeys.delete(code) : event.repeat && secretKeys.has(code);
+  if (isRest) {
+    return undefined;
+  }
   const leavesField = key === "Enter" || key === "Tab" || key === "Escape";
   if (!leavesField && (isSecret(target) || mayHideField(target))) {
     const known = lastSecret === target;
     lastSecret = target;
+    secretKeys.add(code);
     return known ? undefined : { is: "secret" };
   }
   lastSecret = null;
@@ -81,22 +89,24 @@ const noteSize = (at: number): void => {
   note(at, { input: "size", width: innerWidth, height: innerHeight, scale: devicePixelRatio });
 };
 
-export const recordInput = (settings: PageSettings, isPaused: () => boolean): void => {
-  const listen = <Name extends keyof WindowEventMap>(
-    name: Name,
-    listener: (event: WindowEventMap[Name], at: number) => void,
-  ): void => {
-    addEventListener(
-      name,
-      (event) => {
-        // The app can make events too. Only those of the user are recorded.
-        if (event.isTrusted && !isPaused()) {
-          listener(event, timeOf(event));
-        }
-      },
-      { capture: true, passive: true },
-    );
-  };
+const listen = <Name extends keyof WindowEventMap>(
+  name: Name,
+  listener: (event: WindowEventMap[Name], at: number) => void,
+): void => {
+  addEventListener(
+    name,
+    (event) => {
+      // The app can make events too. Only those of the user are recorded.
+      if (event.isTrusted) {
+        listener(event, timeOf(event));
+      }
+    },
+    { capture: true, passive: true },
+  );
+};
+
+/** The shield has to be made first: its listeners stop what belongs to the popup before it gets here. */
+export const recordInput = (settings: PageSettings): void => {
   const notePress = (
     input: "pointer-down" | "pointer-up",
     event: PointerEvent,
@@ -136,7 +146,11 @@ export const recordInput = (settings: PageSettings, isPaused: () => boolean): vo
     });
   });
   listen("scroll", (event, at) => {
-    const target = event.target instanceof Element ? event.target : document.documentElement;
+    const target = targetOf(event);
+    // How far a field has scrolled tells how long its text is.
+    if (isSecret(target)) {
+      return;
+    }
     const [left, top] = [Math.round(target.scrollLeft), Math.round(target.scrollTop)];
     note(at, {
       input: "scroll",

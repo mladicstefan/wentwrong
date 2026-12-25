@@ -6,7 +6,7 @@ use crate::chromium::{
     ExceptionDetails, FrameId, FrameNavigated, GetAccessibilityTree, GetResponseBody, Navigate, ReadPage, ReadStream,
     RemoteObject, StartTracing, Version,
 };
-use crate::log::{Argument, Body, Dropped, EventId, PartName, Recorded, Recording, Stack, now};
+use crate::log::{Argument, Body, Dropped, EventId, LeftOut, PartName, Recorded, Recording, Stack, now};
 use crate::marks::Marks;
 use crate::page::{Page, WORLD};
 use crate::page_messages::{FromPage, Millis, Place, TimedInput, Words};
@@ -16,6 +16,8 @@ use crate::settings::Settings;
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::time::Instant;
+
+const LONGEST_ANSWER: usize = 5_000_000;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum SessionError {
@@ -148,6 +150,7 @@ impl<'a> Session<'a> {
             },
             Waiting::Body(request) => {
                 let body = match answer.to::<GetResponseBody<'_>>() {
+                    Ok(body) if body.body.len() > LONGEST_ANSWER => Body::LeftOut { because: LeftOut::TooLong },
                     Ok(body) if body.base64_encoded => Body::Base64 { text: body.body },
                     Ok(body) => Body::Text { text: body.body },
                     Err(error) => Body::Failed { because: error.to_string() },
@@ -195,7 +198,7 @@ impl<'a> Session<'a> {
                 self.app_contexts.clear();
                 self.recorder_contexts.clear();
                 self.drop_mark(Dropped::PageWasLoadedAgain)?;
-                self.on_address(&frame.url)?;
+                self.on_address(&format!("{}{}", frame.url, frame.url_fragment))?;
             }
             Event::NavigatedWithinDocument(moved) => {
                 if self.main_frame.as_ref() == Some(&moved.frame_id) {

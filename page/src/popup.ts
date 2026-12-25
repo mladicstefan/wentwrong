@@ -9,10 +9,12 @@ const STYLE = `
     font: 16px/1.5 system-ui, sans-serif;
     border: 2px solid; border-radius: 8px; box-shadow: 0 8px 32px rgb(0 0 0 / 40%);
     box-sizing: border-box; width: min(30rem, 100vw - 16px); max-height: calc(100vh - 16px);
-    padding: 16px; margin: auto 16px 16px auto; overflow: auto;
+    padding: 16px; margin: auto 16px 16px auto;
   }
   @media (width < 34rem) { dialog { margin: auto; } }
   dialog::backdrop { background: rgb(0 0 0 / 20%); }
+  /* The wheel must not scroll the app behind the popup. */
+  dialog, dialog::backdrop { overflow: auto; overscroll-behavior: contain; }
   h2 { font-size: 1.25rem; margin: 0 0 8px; }
   p { margin: 8px 0; overflow-wrap: anywhere; }
   label { display: block; font-weight: 600; margin-bottom: 8px; }
@@ -68,7 +70,6 @@ export const openPopup = (opened: Opened, closed: () => void): Popup => {
   const text = make("textarea", {
     id: "text",
     required: true,
-    ariaDescribedByElements: [],
   });
   const label = make("label", {
     htmlFor: "text",
@@ -90,6 +91,14 @@ export const openPopup = (opened: Opened, closed: () => void): Popup => {
   text.setAttribute("aria-describedby", "hint");
 
   let state: "saved" | "saving" | "writing" = "writing";
+  const finish = (): void => {
+    if (state === "writing") {
+      send({ kind: "cancelled" });
+    }
+    host.remove();
+    closed();
+  };
+  dialog.addEventListener("close", finish);
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     if (event.submitter === leave) {
@@ -104,14 +113,6 @@ export const openPopup = (opened: Opened, closed: () => void): Popup => {
       send({ kind: "described", text: text.value });
     }
   });
-  dialog.addEventListener("close", () => {
-    if (state === "writing") {
-      send({ kind: "cancelled" });
-    }
-    host.remove();
-    closed();
-  });
-
   root.append(dialog);
   document.documentElement.append(host);
   dialog.showModal();
@@ -122,7 +123,12 @@ export const openPopup = (opened: Opened, closed: () => void): Popup => {
       form.requestSubmit(save);
     },
     leave: () => {
-      form.requestSubmit(leave);
+      // The app can take the popup out of its page. Then there is no dialog left to close.
+      if (host.isConnected) {
+        dialog.close();
+      } else {
+        finish();
+      }
     },
     saved: (folder) => {
       state = "saved";

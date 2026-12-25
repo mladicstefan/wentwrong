@@ -2,7 +2,7 @@
 import { type Popup, openPopup } from "./popup.ts";
 import { flush, recordInput } from "./input.ts";
 import { readMessage, readSettings, send } from "./messages.ts";
-import { secretsAreReadable, watchPasswordFields } from "./secrets.ts";
+import { secretsOnScreen, watchPasswordFields } from "./secrets.ts";
 import { makeShield } from "./shield.ts";
 
 export { readPage } from "./page.ts";
@@ -28,7 +28,7 @@ const onKey = (event: KeyboardEvent): boolean => {
       send({
         kind: "mark-asked",
         at: Math.round(performance.timeOrigin + event.timeStamp),
-        secrets: secretsAreReadable() ? "readable" : "hidden",
+        secrets: secretsOnScreen(),
       });
     }
   } else if (popup === undefined && shield.isUp()) {
@@ -52,10 +52,18 @@ export const receive = (text: string): void => {
   const message = readMessage(text);
   switch (message.kind) {
     case "open-popup": {
-      popup = openPopup(message, () => {
-        popup = undefined;
-        shield.lower();
-      });
+      try {
+        popup = openPopup(message, () => {
+          popup = undefined;
+          shield.lower();
+        });
+      } finally {
+        // A page that isn't HTML can't show it. The app must get its keys back.
+        if (popup === undefined) {
+          shield.lower();
+          send({ kind: "cancelled" });
+        }
+      }
       break;
     }
     case "saved": {
@@ -72,8 +80,9 @@ export const receive = (text: string): void => {
 // Frames inside the page are not recorded yet, see step 4 in ROADMAP.md.
 if (globalThis.window === globalThis.window.top) {
   const settings = readSettings(recorderSettings);
+  shield.start();
   if (location.origin === settings.origin) {
     watchPasswordFields();
-    recordInput(settings, shield.isUp);
+    recordInput(settings);
   }
 }

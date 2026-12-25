@@ -75,7 +75,7 @@ pub(crate) enum Recorded {
     /// One message of a stream that the server keeps open.
     ServerMessage {
         request: EventId,
-        name: String,
+        name: Words,
         text: Words,
     },
     /// The user pressed F9.
@@ -159,6 +159,7 @@ pub(crate) enum LeftOut {
     DataMayBeReal,
     PageIsElsewhere,
     PasswordOnScreen,
+    FrameOnScreen,
     TooLong,
 }
 
@@ -166,6 +167,7 @@ pub(crate) enum LeftOut {
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Dropped {
     Cancelled,
+    PressedAgain,
     PageWasLoadedAgain,
     ChromiumClosed,
 }

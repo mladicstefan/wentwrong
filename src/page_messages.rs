@@ -47,7 +47,7 @@ impl TryFrom<String> for AttributeName {
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub(crate) enum ToPage {
     OpenPopup { mark: MarkNumber, place: Place, words: WordsAre },
-    Saved { mark: MarkNumber, folder: String },
+    Saved { folder: String },
     NotSaved { because: String },
 }
 
@@ -89,6 +89,8 @@ impl FromPage {
 pub(crate) enum Secrets {
     Hidden,
     Readable,
+    /// A frame is on the screen, and nothing sees into it yet.
+    Unknown,
 }
 
 /// What the user wrote in the popup. Never empty.
@@ -182,7 +184,7 @@ pub(crate) enum Key {
     /// A character, left out because the data may be real.
     Character {},
     /// Something typed in a field for a password, one-time code or card. Sent once per visit to the field,
-    /// so not even the length is known.
+    /// so the recording doesn't even tell the length.
     Secret {},
 }
 

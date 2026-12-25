@@ -72,14 +72,8 @@ impl Page {
         self.send(&Navigate { url })
     }
 
-    /// To the page.
     pub(crate) fn send<C: Command>(&mut self, command: &C) -> Result<CommandId, PipeError> {
         self.commands.send(Some(&self.session), command)
-    }
-
-    /// To the browser itself, for what isn't about one page.
-    pub(crate) fn send_to_browser<C: Command>(&mut self, command: &C) -> Result<CommandId, PipeError> {
-        self.commands.send(None, command)
     }
 
     pub(crate) fn tell(&mut self, context: &ContextId, message: &ToPage) -> Result<CommandId, PipeError> {

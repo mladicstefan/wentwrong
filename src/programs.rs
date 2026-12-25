@@ -22,7 +22,9 @@ pub(crate) fn start_chromium(program: &Path, profile: &Path) -> io::Result<Chrom
         .args(["--remote-debugging-pipe", "--no-first-run", "--no-default-browser-check"])
         // Otherwise Chromium keeps what is typed, also passwords, in its files for restoring a session.
         .arg("--incognito")
-        // Without these Chromium calls Google by itself.
+        // Fewer calls from Chromium to Google.
+        // Going back would show a page that this program no longer knows.
+        .arg("--disable-back-forward-cache")
         .args(["--disable-background-networking", "--disable-component-update", "--disable-sync"])
         .arg({
             let mut option = std::ffi::OsString::from("--user-data-dir=");

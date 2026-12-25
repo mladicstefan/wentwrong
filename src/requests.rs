@@ -10,8 +10,6 @@ use crate::settings::Settings;
 use std::collections::HashMap;
 use std::io;
 
-const LONGEST_ANSWER: f64 = 5_000_000.0;
-
 #[derive(Debug, Default)]
 pub(crate) struct Requests {
     open: HashMap<RequestId, Open>,
@@ -84,12 +82,11 @@ impl Requests {
         let Some(open) = self.open.remove(&finished.request_id).filter(|open| open.is_data) else {
             return Ok(None);
         };
-        let because = match settings.app.data {
-            Data::MayBeReal => LeftOut::DataMayBeReal,
-            Data::MadeUp if finished.encoded_data_length > LONGEST_ANSWER => LeftOut::TooLong,
-            Data::MadeUp => return Ok(Some(open.event)),
-        };
-        let left_out = Recorded::AnswerBody { request: open.event, body: Body::LeftOut { because } };
+        if settings.app.data == Data::MadeUp {
+            return Ok(Some(open.event));
+        }
+        let body = Body::LeftOut { because: LeftOut::DataMayBeReal };
+        let left_out = Recorded::AnswerBody { request: open.event, body };
         let _ = to.add(open.clock.at(finished.timestamp), &left_out)?;
         Ok(None)
     }
@@ -104,11 +101,12 @@ impl Requests {
 
     pub(crate) fn message(&self, message: ServerMessage, to: &mut Recording, settings: &Settings) -> io::Result<()> {
         if let Some(open) = self.open.get(&message.request_id) {
-            let text = match settings.app.data {
-                Data::MadeUp => Words::Recorded { text: message.data },
+            let words = |text| match settings.app.data {
+                Data::MadeUp => Words::Recorded { text },
                 Data::MayBeReal => Words::LeftOut {},
             };
-            let event = Recorded::ServerMessage { request: open.event, name: message.event_name, text };
+            let (name, text) = (words(message.event_name), words(message.data));
+            let event = Recorded::ServerMessage { request: open.event, name, text };
             let _ = to.add(open.clock.at(message.timestamp), &event)?;
         }
         Ok(())

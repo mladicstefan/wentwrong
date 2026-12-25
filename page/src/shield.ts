@@ -9,9 +9,15 @@ const HIDDEN_FROM_APP = `
   click dblclick auxclick contextmenu wheel dragstart drop
   touchstart touchmove touchend touchcancel gotpointercapture lostpointercapture
   focus blur focusin focusout
+  textInput selectstart selectionchange beforecopy beforecut beforepaste
+  pointerrawupdate scroll scrollend DOMActivate
 `;
 
+/** What ends a press. The app must hear the end of a press that began in it, or it drags on forever. */
+const RELEASES = new Set(["pointerup", "mouseup", "pointercancel", "touchend", "touchcancel"]);
+
 export type Shield = {
+  start: () => void;
   isUp: () => boolean;
   raise: () => void;
   lower: () => void;
@@ -23,40 +29,58 @@ export const makeShield = (onKey: (event: KeyboardEvent) => boolean): Shield => 
   /** Keys pressed while the shield was up. Their release, or their repeating, must not reach the app later. */
   const held = new Set<string>();
 
-  const belongsToPopup = (event: Event): boolean => {
-    if (!(event instanceof KeyboardEvent)) {
-      return up;
-    }
+  let isPressedInApp = false;
+
+  const hidesKey = (event: KeyboardEvent): boolean => {
     const isNewPress = event.type === "keydown" && !event.repeat;
     const isMine = onKey(event);
+    const wasHeld = held.has(event.code);
     if (up || isMine) {
       if (event.type === "keydown") {
         held.add(event.code);
       }
-      return true;
+      // The release of a key that went down in the app belongs to the app.
+      return event.type !== "keyup" || wasHeld || isMine;
     }
-    const wasHeld = held.has(event.code) && !isNewPress;
     if (isNewPress || event.type === "keyup") {
       held.delete(event.code);
     }
-    if (wasHeld) {
+    if (wasHeld && !isNewPress) {
       event.preventDefault();
+      return true;
     }
-    return wasHeld;
+    return false;
   };
 
-  for (const name of HIDDEN_FROM_APP.trim().split(/\s+/u)) {
-    addEventListener(
-      name,
-      (event) => {
-        if (event.isTrusted && belongsToPopup(event)) {
-          event.stopImmediatePropagation();
-        }
-      },
-      { capture: true, passive: !name.startsWith("key") },
-    );
-  }
+  const hides = (event: Event): boolean => {
+    if (event instanceof KeyboardEvent) {
+      return hidesKey(event);
+    }
+    const isRelease = RELEASES.has(event.type);
+    const endsInApp = isRelease && isPressedInApp;
+    if (event.type === "pointerdown") {
+      isPressedInApp = !up;
+    } else if (isRelease && event.type !== "pointerup") {
+      isPressedInApp = false;
+    }
+    return up && !endsInApp;
+  };
+
+  const start = (): void => {
+    for (const name of HIDDEN_FROM_APP.trim().split(/\s+/u)) {
+      addEventListener(
+        name,
+        (event) => {
+          if (event.isTrusted && hides(event)) {
+            event.stopImmediatePropagation();
+          }
+        },
+        { capture: true, passive: !name.startsWith("key") },
+      );
+    }
+  };
   return {
+    start,
     isUp: () => up,
     raise: () => {
       up = true;

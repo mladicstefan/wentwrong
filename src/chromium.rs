@@ -212,6 +212,9 @@ pub(crate) struct Frame {
     pub(crate) id: FrameId,
     pub(crate) parent_id: Option<FrameId>,
     pub(crate) url: String,
+    /// What follows `#`, with it. Chromium leaves it out of `url`.
+    #[serde(default)]
+    pub(crate) url_fragment: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -333,8 +336,6 @@ pub(crate) struct ResponseReceived {
 pub(crate) struct LoadingFinished {
     pub(crate) request_id: RequestId,
     pub(crate) timestamp: Ticks,
-    /// A whole number, but Chromium also sends it as `1.2e3`.
-    pub(crate) encoded_data_length: f64,
 }
 
 #[derive(Debug, Deserialize)]

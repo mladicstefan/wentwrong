@@ -41,4 +41,8 @@ A replay needs the same answers as in the recording. The app's own files (HTML, 
 ## Limits
 - With `data = "made-up"`, what the app itself writes into its console, its addresses or its server's answers is saved as it is. If the app puts a password there, it is in the recording.
 - Without that setting there are no answers, so there is no replay without the server.
-- Frames, further tabs, workers and WebSockets are not recorded yet.
+- A field for a card or a code is recognised by its type, its `autocomplete`, its name or its id. One that says nothing about itself is recorded like any other.
+- A password field is missed if it sits in a closed shadow tree inside a plain element that takes the focus itself.
+- `accessibility.json` shows a password as dots, one for each character.
+- Frames, further tabs, workers and WebSockets are not recorded yet, and F9 does nothing inside a frame. While a frame is on the screen, there is no screenshot and no `accessibility.json`. The trace can name the addresses of frames and further tabs.
+- An app that replaces its whole page with `document.open()` also removes the recorder, until the page is loaded again.
