@@ -39,7 +39,7 @@ Measured on MSAI in Chromium without a visible window, on a busy cloud machine. 
 | Your text, versions of app and browser, window size | None | Under 1 KB |
 
 - The async part matters: without it a test error showed 2 steps, with it also the function that waited and the click that began it.
-- `msai-bug-recorder show 1` tells an AI what happened before event 1 in short lines, not in raw JSON ([RECORDING.md](RECORDING.md#reading-it)).
+- `wentwrong show 1` tells an AI what happened before event 1 in short lines, not in raw JSON ([RECORDING.md](RECORDING.md#reading-it)).
 - Everything goes into one log file per recording, each event with its own ID, and F9 adds event 1, 2, 3 to it ([RECORDING.md](RECORDING.md)). Only the trace stays in memory until F9: its last 64 MB, which held 19 seconds on MSAI. Collecting it runs while you type your text.
 - **Left out:** video (the replay shows the same), memory snapshots (large, and they hold everything the page knows), cookies, storage.
 
@@ -108,20 +108,20 @@ Websites whose server and code we don't have. The replay answers requests from t
 **Done when** a bug on a website is replayed without internet, and `--real-data` leaks none of 20 planted secrets.
 
 ## Choices taken for you
-You asked to skip the questions, so each of these is the recommended option. The reasons are in the closed issues of the [decision map](https://github.com/mladicstefan/msai-bug-recorder/issues/1). Reopen one to overrule it.
+You asked to skip the questions, so each of these is the recommended option. The reasons are in the closed issues of the [decision map](https://github.com/mladicstefan/wentwrong/issues/1). Reopen one to overrule it.
 
-- [Which form does the recorder have?](https://github.com/mladicstefan/msai-bug-recorder/issues/2): Program with its own Chromium window
-- [Which language?](https://github.com/mladicstefan/msai-bug-recorder/issues/3): Rust, with TypeScript inside the page
-- [How is an element named on any website?](https://github.com/mladicstefan/msai-bug-recorder/issues/4): Role and visible name, plus the app's own id
-- [What goes into a report?](https://github.com/mladicstefan/msai-bug-recorder/issues/5): Input, stacks, trace, requests, screenshot, page structure
-- [What may be recorded on a website we don't know?](https://github.com/mladicstefan/msai-bug-recorder/issues/6): Everything by default, and `--real-data` leaves out what could be real. The issue says the opposite, this was changed later
-- [How does a report start an AI worker?](https://github.com/mladicstefan/msai-bug-recorder/issues/7): Claude Code in the background on your computer
-- [Which lint rules apply?](https://github.com/mladicstefan/msai-bug-recorder/issues/8): Lauren Tan's Oxlint setup plus the MSAI rules
-- [In which order is it built?](https://github.com/mladicstefan/msai-bug-recorder/issues/9): Rules, record, replay, worker, any app, any website
-- [How should the popup look and what does it say after sending?](https://github.com/mladicstefan/msai-bug-recorder/issues/11): Bottom right, "Event 1", then "Event 1 saved" with the folder
-- [How do scrolling and dragging replay the same way?](https://github.com/mladicstefan/msai-bug-recorder/issues/13): As real mouse events at the exact recorded places, in a window of the same size
-- [Which replay method do we take?](https://github.com/mladicstefan/msai-bug-recorder/issues/14): At the recorded pace, checking the control before each press, stopping at the first event that differs
+- [Which form does the recorder have?](https://github.com/mladicstefan/wentwrong/issues/2): Program with its own Chromium window
+- [Which language?](https://github.com/mladicstefan/wentwrong/issues/3): Rust, with TypeScript inside the page
+- [How is an element named on any website?](https://github.com/mladicstefan/wentwrong/issues/4): Role and visible name, plus the app's own id
+- [What goes into a report?](https://github.com/mladicstefan/wentwrong/issues/5): Input, stacks, trace, requests, screenshot, page structure
+- [What may be recorded on a website we don't know?](https://github.com/mladicstefan/wentwrong/issues/6): Everything by default, and `--real-data` leaves out what could be real. The issue says the opposite, this was changed later
+- [How does a report start an AI worker?](https://github.com/mladicstefan/wentwrong/issues/7): Claude Code in the background on your computer
+- [Which lint rules apply?](https://github.com/mladicstefan/wentwrong/issues/8): Lauren Tan's Oxlint setup plus the MSAI rules
+- [In which order is it built?](https://github.com/mladicstefan/wentwrong/issues/9): Rules, record, replay, worker, any app, any website
+- [How should the popup look and what does it say after sending?](https://github.com/mladicstefan/wentwrong/issues/11): Bottom right, "Event 1", then "Event 1 saved" with the folder
+- [How do scrolling and dragging replay the same way?](https://github.com/mladicstefan/wentwrong/issues/13): As real mouse events at the exact recorded places, in a window of the same size
+- [Which replay method do we take?](https://github.com/mladicstefan/wentwrong/issues/14): At the recorded pace, checking the control before each press, stopping at the first event that differs
 
 ## Still open
-- [Does it work on your computer?](https://github.com/mladicstefan/msai-bug-recorder/issues/10): needs one try there
-- [How does a worker behave on a real bug?](https://github.com/mladicstefan/msai-bug-recorder/issues/12): needs step 3, and your yes because it uses your subscription
+- [Does it work on your computer?](https://github.com/mladicstefan/wentwrong/issues/10): needs one try there
+- [How does a worker behave on a real bug?](https://github.com/mladicstefan/wentwrong/issues/12): needs step 3, and your yes because it uses your subscription
