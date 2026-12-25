@@ -56,7 +56,7 @@ pub(crate) enum Event {
     SocketMessage { request: EventId, from: String, body: Body },
     SocketClosed { request: EventId },
     Mark { mark: MarkNumber, place: Place },
-    Described { mark: MarkNumber, text: Description },
+    Described { mark: MarkNumber, about: Option<MarkNumber>, text: Description },
     Evidence { mark: MarkNumber, parts: BTreeMap<String, Part> },
     MarkDropped { mark: MarkNumber, because: String },
     Problem { because: String },
@@ -132,6 +132,10 @@ pub(crate) struct Found {
     /// Of the page, when F9 was pressed.
     pub(crate) address: Option<String>,
     pub(crate) description: Option<Description>,
+    /// The earlier event that this one was added to.
+    pub(crate) about: Option<MarkNumber>,
+    /// What was added to this one later, and in which event.
+    pub(crate) added: Vec<(MarkNumber, Description)>,
     pub(crate) parts: BTreeMap<String, Part>,
     pub(crate) dropped: Option<String>,
     /// In the order in which it happened, without the mark.
@@ -243,6 +247,8 @@ fn find_mark(text: &str, whole: bool, mark: MarkNumber, time: Before) -> Option<
         tab: line.tab,
         address: None,
         description: None,
+        about: None,
+        added: Vec::new(),
         parts: BTreeMap::new(),
         dropped: None,
         before: Vec::new(),
@@ -263,10 +269,16 @@ fn find_mark(text: &str, whole: bool, mark: MarkNumber, time: Before) -> Option<
     }
     found.before.sort_by(|one, other| one.at.0.total_cmp(&other.at.0).then(one.id.cmp(&other.id)));
 
-    for line in text.get(start..)?.lines().filter(|line| line.contains(&hint)) {
+    let added = format!("\"about\":{number}");
+    for line in text.get(start..)?.lines().filter(|line| line.contains(&hint) || line.contains(&added)) {
         let Ok(line) = parse_line(line) else { continue };
-        if let Event::Described { mark: of, text } = line.event {
-            found.description = (of == mark).then_some(text).or(found.description);
+        if let Event::Described { mark: of, about, text } = line.event {
+            if of == mark {
+                found.about = about;
+                found.description = Some(text);
+            } else if about == Some(mark) {
+                found.added.push((of, text));
+            }
         } else if let Event::Evidence { mark: of, parts } = line.event {
             found.parts = if of == mark { parts } else { found.parts };
         } else if let Event::MarkDropped { mark: of, because } = line.event {

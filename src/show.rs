@@ -2,7 +2,7 @@
 //! `RECORDING.md` says what is shortened.
 
 use crate::log::{EventId, TabNumber, WorkerNumber};
-use crate::page_messages::Place;
+use crate::page_messages::{MarkNumber, Place};
 use crate::reading::{self, Argument, Body, Event, Found, Line, Part, Property, ReadError, Stack, Value};
 use crate::settings::{Before, Question};
 use crate::steps::{Becomes, LONG, NAME, Step, quoted, shortened, step_of, words};
@@ -18,10 +18,14 @@ pub(crate) fn answer(question: Question, folder: &Path) -> Result<String, ReadEr
         Question::Before { mark, time } => {
             let found = reading::before_mark(folder, mark, time)?;
             let Before(time) = time;
+            let added = found.added.iter().map(|(mark, text)| {
+                format!("added in {}: {}\n", mark.folder(), one_line(&quoted(&text.0, usize::MAX)))
+            });
             Ok(format!(
-                "{} {}\nrecording: {}\nlast {} s, times count from F9:\n{}",
+                "{} {}\n{}recording: {}\nlast {} s, times count from F9:\n{}",
                 mark.folder(),
                 one_line(&heading(&found)),
+                added.collect::<String>(),
                 folder.display(),
                 time / 1000.0,
                 story(&found)
@@ -45,7 +49,11 @@ fn heading(found: &Found) -> String {
         Part::Recorded { file } => format!(", {file}"),
         Part::LeftOut { because } | Part::Failed { because } => format!(", no {name}: {because}"),
     });
-    format!("{said}{page}{dropped}{}", parts.collect::<String>())
+    format!("{said}{}{page}{dropped}{}", added_to(found.about), parts.collect::<String>())
+}
+
+fn added_to(about: Option<MarkNumber>) -> String {
+    about.map_or_else(String::new, |event| format!(" (added to {})", event.folder()))
 }
 
 /// What came back for a request in the same time.
@@ -219,7 +227,10 @@ impl Story<'_> {
             Event::Address { address } => other(format!("page is now {}", self.address(address))),
             Event::Left => other("page left the app".to_owned()),
             Event::Mark { mark, .. } => other(format!("F9, {}", mark.folder())),
-            Event::Described { mark, text } => other(format!("{} described: {}", mark.folder(), quoted(&text.0, LONG))),
+            Event::Described { mark, about, text } => {
+                let said = quoted(&text.0, LONG);
+                other(format!("{} described{}: {said}", mark.folder(), added_to(*about)))
+            }
             Event::Evidence { mark, .. } => other(format!("{} saved", mark.folder())),
             Event::MarkDropped { mark, because } => other(format!("{} dropped: {because}", mark.folder())),
             Event::Problem { because } => other(format!("the recorder could not do something: {because}")),
@@ -326,6 +337,10 @@ mod tests {
 
     /// What `show 1 --before 10s` says about these events, each with its time in milliseconds.
     fn told(name: &str, events: &[(u32, &str)], after: &str) -> String {
+        told_of(MarkNumber(1), name, events, after)
+    }
+
+    fn told_of(mark: MarkNumber, name: &str, events: &[(u32, &str)], after: &str) -> String {
         let folder = env::temp_dir().join(format!("recorder-show-{name}-{}", process::id()));
         fs::create_dir_all(&folder).unwrap();
         let lines = events
@@ -333,7 +348,7 @@ mod tests {
             .zip(1..)
             .map(|((at, event), id)| format!("{{\"id\":{id},\"at\":{at},\"tab\":1,\"event\":{{\"kind\":{event}}}}}\n"));
         fs::write(folder.join("recording.jsonl"), lines.collect::<String>() + after).unwrap();
-        let question = Question::Before { mark: MarkNumber(1), time: Before(10_000.0) };
+        let question = Question::Before { mark, time: Before(10_000.0) };
         let said = answer(question, &folder).map_err(|error| error.to_string());
         fs::remove_dir_all(&folder).unwrap();
         said.unwrap().replace(&folder.display().to_string(), "FOLDER")
@@ -390,6 +405,16 @@ not shown: 2 lines that this version can't read, 1 scripts, styles, fonts and im
         // The end of the last line was lost in a crash.
         let said = told("all", &events, r#"{"id":99,"at":19"#);
         assert_eq!(said.rsplit_once("msai-").unwrap().0, expected);
+    }
+
+    #[test]
+    fn an_event_and_what_was_added_to_it_name_each_other() {
+        let second = (30_000, r#""mark","mark":2,"place":"recorded""#);
+        let added = (31_000, r#""described","mark":2,"about":1,"text":"Also\nlater""#);
+        let of = |mark, name| told_of(MarkNumber(mark), name, &[PAGE, MARK, DESCRIBED, second, added], "");
+        let (first, second) = (of(1, "added-to"), of(2, "added"));
+        assert!(first.contains("\nadded in event-2: \"Also\\nlater\"\n"), "{first}");
+        assert!(second.starts_with("event-2 \"Also\\nlater\" (added to event-1) on "), "{second}");
     }
 
     #[test]

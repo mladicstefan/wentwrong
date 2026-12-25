@@ -369,7 +369,7 @@ impl<'a> Session<'a> {
                 }
             }
             FromPage::MarkAsked { at, secrets } => self.on_mark(at, secrets, source, script)?,
-            FromPage::Described { text } => self.on_described(text, &script)?,
+            FromPage::Described { about, text } => self.on_described(about, text, &script)?,
             FromPage::Cancelled {} if self.marks.is_popup_in(&script) => {
                 self.drop_mark(Dropped::Cancelled)?;
                 self.on_popup_closed()?;

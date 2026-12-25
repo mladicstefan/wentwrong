@@ -1,5 +1,5 @@
 // The popup where the user says what went wrong. It lives in the page, but the app can't see into it.
-import type { MarkNumber, Place, WordsAre } from "./generated.ts";
+import type { MarkNumber, Place, SavedEvent, WordsAre } from "./generated.ts";
 import { focusOn, innermostFocus } from "./frames.ts";
 import { send } from "./messages.ts";
 
@@ -36,11 +36,14 @@ const STYLE = `
   .saved h2::before { background: var(--good); }
   p { margin: 0; overflow-wrap: anywhere; }
   label { display: block; font-size: 19px; line-height: 1.3; font-weight: 650; margin-bottom: 10px; }
-  textarea {
-    box-sizing: border-box; display: block; width: 100%; min-height: 6.5rem; padding: 10px 12px;
+  textarea, select {
+    box-sizing: border-box; display: block; width: 100%;
     font: inherit; color: inherit; background: var(--raised);
-    border: 1px solid var(--field-line); border-radius: 9px; resize: vertical;
+    border: 1px solid var(--field-line); border-radius: 9px;
   }
+  textarea { min-height: 6.5rem; padding: 10px 12px; resize: vertical; }
+  select { margin-bottom: 18px; padding: 4px; font-size: 14px; overflow-y: auto; }
+  option { padding: 5px 8px; border-radius: 6px; overflow: hidden; text-overflow: ellipsis; }
   .included { font-size: 13px; color: var(--quiet); margin-top: 10px; }
   [role="status"]:not(:empty) { margin-top: 12px; font-size: 14px; }
   .saved [role="status"] {
@@ -79,13 +82,20 @@ const name = (button: HTMLButtonElement, does: string, key: string): void => {
 export type Popup = {
   /** Control and Enter. */
   save: () => void;
+  /** Every other key that goes down. */
+  onKey: (event: KeyboardEvent) => void;
   /** Escape. */
   leave: () => void;
   saved: (folder: string) => void;
   notSaved: (because: string) => void;
 };
 
-export type Opened = { mark: MarkNumber; place: Place; words: WordsAre };
+export type Opened = {
+  mark: MarkNumber;
+  place: Place;
+  words: WordsAre;
+  earlier: readonly SavedEvent[];
+};
 
 const included = ({ place, words }: Opened): string => {
   if (place === "elsewhere") {
@@ -96,6 +106,25 @@ const included = ({ place, words }: Opened): string => {
     : "Saved with it: what you did and errors. Left out: what you typed, page text and a screenshot.";
 };
 
+/** Which event the text is about. The new one is picked until the user picks another. */
+const listOf = ({ earlier }: Opened): HTMLSelectElement => {
+  const isNew = make("option", { value: "", textContent: "No, a new event" });
+  const events = earlier.map((event) => {
+    const time = new Date(event.at).toLocaleTimeString();
+    return make("option", {
+      value: `${event.mark}`,
+      textContent: `Event ${event.mark}, ${time}: ${event.text}`,
+    });
+  });
+  const list = make("select", { size: Math.min(earlier.length + 1, 5) }, [
+    isNew,
+    ...events.toReversed(),
+  ]);
+  list.selectedIndex = 0;
+  list.setAttribute("aria-labelledby", "title");
+  return list;
+};
+
 /** `closed` runs once the popup is gone and the focus is back where it was. */
 export const openPopup = (opened: Opened, closed: () => void): Popup => {
   const host = make("div");
@@ -104,10 +133,13 @@ export const openPopup = (opened: Opened, closed: () => void): Popup => {
   sheet.replaceSync(STYLE);
   root.adoptedStyleSheets = [sheet];
 
+  const hasEarlier = opened.earlier.length > 0;
   const title = make("h2", {
     id: "title",
-    textContent: `Event ${opened.mark}`,
+    textContent: hasEarlier ? "Add to an earlier event?" : `Event ${opened.mark}`,
   });
+  const list = listOf(opened);
+  list.hidden = !hasEarlier;
   const text = make("textarea", {
     id: "text",
     required: true,
@@ -123,7 +155,7 @@ export const openPopup = (opened: Opened, closed: () => void): Popup => {
   const save = make("button", { type: "submit", className: "main" });
   name(leave, "Cancel", "Esc");
   name(save, "Save", "Ctrl Enter");
-  const question = make("div", {}, [label, text, hint]);
+  const question = make("div", {}, [list, label, text, hint]);
   const form = make("form", { noValidate: true }, [
     question,
     status,
@@ -134,6 +166,7 @@ export const openPopup = (opened: Opened, closed: () => void): Popup => {
   text.setAttribute("aria-describedby", "hint");
 
   let state: "saved" | "saving" | "writing" = "writing";
+  let about: MarkNumber | null = null;
   // Not in the `close` event: it comes later, and F9 or a key for the app could come before it.
   const close = (): void => {
     dialog.close();
@@ -164,7 +197,8 @@ export const openPopup = (opened: Opened, closed: () => void): Popup => {
       state = "saving";
       text.readOnly = true;
       status.textContent = "Saving…";
-      send({ kind: "described", text: text.value });
+      about = list.value === "" ? null : Number(list.value);
+      send({ kind: "described", about, text: text.value });
     }
   });
   const focused = innermostFocus();
@@ -183,6 +217,18 @@ export const openPopup = (opened: Opened, closed: () => void): Popup => {
     save: () => {
       form.requestSubmit(save);
     },
+    onKey: (event) => {
+      const isEnter = event.key === "Enter";
+      const writes = event.key.length === 1 && !event.ctrlKey && !event.altKey && !event.metaKey;
+      // Once an event is picked, the user can just type on.
+      if (root.activeElement === list && (isEnter || writes)) {
+        text.focus();
+        // Enter would press the first button, which cancels.
+        if (isEnter) {
+          event.preventDefault();
+        }
+      }
+    },
     leave: close,
     saved: (folder) => {
       state = "saved";
@@ -190,7 +236,7 @@ export const openPopup = (opened: Opened, closed: () => void): Popup => {
       save.hidden = true;
       name(leave, "Close", "Esc");
       dialog.className = "saved";
-      title.textContent = `Event ${opened.mark} saved`;
+      title.textContent = about === null ? `Event ${opened.mark} saved` : `Added to event ${about}`;
       status.textContent = folder;
       leave.focus();
     },

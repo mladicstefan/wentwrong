@@ -74,6 +74,7 @@ MSAI can show real customers once a real system is connected. Use `made-up` only
 | Nothing that Chromium said is lost when the window closes | Test with 30 requests of 1 MB each |
 | Anything read from the browser or a file is checked before use | Lint: no `any`, no `as`, no `serde_json::Value` |
 | The popup never triggers the app, and the app never sees its keys | Test in a real browser |
+| What you write is added to an earlier event only if you picked that event | Test in a real browser |
 | Sending once starts at most one worker | Test: send twice, stop the program in between |
 | A report that was sent is on disk before a worker starts | Test: the worker can't start |
 | What `show` prints leaves nothing out silently, whatever the size of the recording | Test: every line of the time asked for is told or counted |
@@ -118,7 +119,7 @@ You asked to skip the questions, so each of these is the recommended option. The
 - [How does a report start an AI worker?](https://github.com/mladicstefan/msai-bug-recorder/issues/7): Claude Code in the background on your computer
 - [Which lint rules apply?](https://github.com/mladicstefan/msai-bug-recorder/issues/8): Lauren Tan's Oxlint setup plus the MSAI rules
 - [In which order is it built?](https://github.com/mladicstefan/msai-bug-recorder/issues/9): Rules, record, replay, worker, any app, any website
-- [How should the popup look and what does it say after sending?](https://github.com/mladicstefan/msai-bug-recorder/issues/11): Bottom right, "Event 1", then "Event 1 saved" with the folder
+- [How should the popup look and what does it say after sending?](https://github.com/mladicstefan/msai-bug-recorder/issues/11): Bottom right, "Event 1", then "Event 1 saved" with the folder. Once an event is saved, the popup first offers to add to it, and typing at once makes a new event
 - [How do scrolling and dragging replay the same way?](https://github.com/mladicstefan/msai-bug-recorder/issues/13): As real mouse events at the exact recorded places, in a window of the same size
 - [Which replay method do we take?](https://github.com/mladicstefan/msai-bug-recorder/issues/14): At the recorded pace, checking the control before each press, stopping at the first event that differs
 

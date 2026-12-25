@@ -7,7 +7,7 @@ use crate::chromium::{
 };
 use crate::log::{Dropped, LeftOut, Part, PartName, Recorded, Source, TabNumber, now};
 use crate::page::words;
-use crate::page_messages::{Description, MarkNumber, Millis, Place, Secrets, ToPage};
+use crate::page_messages::{Description, MarkNumber, Millis, Place, SavedEvent, Secrets, ToPage};
 use crate::pipe::PipeError;
 use crate::session::{Session, SessionError, Waiting};
 use crate::targets::PageScript;
@@ -27,6 +27,7 @@ const TRACED: [&str; 5] =
 #[derive(Debug, Default)]
 pub(crate) struct Marks {
     last: u32,
+    saved: Vec<SavedEvent>,
     open: Option<Mark>,
     /// The frame where F9 was pressed. It keeps keys from the app until the popup is gone.
     asked_in: Option<PageScript>,
@@ -37,6 +38,7 @@ pub(crate) struct Marks {
 #[derive(Debug)]
 struct Mark {
     number: MarkNumber,
+    at: Millis,
     source: Source,
     place: Place,
     /// Where the popup is.
@@ -133,6 +135,7 @@ impl Session<'_> {
         let after = |wait| start.checked_add(wait).unwrap_or(start);
         self.marks.open = Some(Mark {
             number,
+            at,
             source,
             place,
             top: top.clone(),
@@ -206,8 +209,12 @@ impl Session<'_> {
         let Some(mark) = &mut self.marks.open else { return Ok(()) };
         if matches!(mark.popup, Popup::WaitsForScreenshot { .. }) && mark.parts.contains_key(&PartName::Screenshot) {
             mark.popup = Popup::Open;
-            let message =
-                ToPage::OpenPopup { mark: mark.number, place: mark.place, words: words(self.settings.app.data) };
+            let message = ToPage::OpenPopup {
+                mark: mark.number,
+                place: mark.place,
+                words: words(self.settings.app.data),
+                earlier: self.marks.saved.clone(),
+            };
             let top = mark.top.clone();
             return self.tell_popup(&top, &message);
         }
@@ -259,8 +266,14 @@ impl Session<'_> {
         self.on_popup_closed()
     }
 
-    pub(crate) fn on_described(&mut self, text: Description, script: &PageScript) -> Result<(), SessionError> {
-        let is_from_popup = |mark: &&mut Mark| mark.popup == Popup::Open && mark.top == *script;
+    pub(crate) fn on_described(
+        &mut self,
+        about: Option<MarkNumber>,
+        text: Description,
+        script: &PageScript,
+    ) -> Result<(), SessionError> {
+        let is_there = about.is_none_or(|about| self.marks.saved.iter().any(|event| event.mark == about));
+        let is_from_popup = |mark: &&mut Mark| is_there && mark.popup == Popup::Open && mark.top == *script;
         let Some(mark) = self.marks.open.as_mut().filter(is_from_popup) else {
             let because = "this event is gone. Copy your text, then press Esc and F9 again".to_owned();
             let told = self.browser.tell(script, &ToPage::NotSaved { because })?;
@@ -268,15 +281,18 @@ impl Session<'_> {
             return Ok(());
         };
         mark.popup = Popup::Sent;
-        let (number, source, top) = (mark.number, mark.source, mark.top.clone());
+        let (number, at, source, top) = (mark.number, mark.at, mark.source, mark.top.clone());
         // On disk before anything else, so the words are safe even if the rest fails.
-        let written = self.add(now(), source, &Recorded::Described { mark: number, text });
+        let written = self.add(now(), source, &Recorded::Described { mark: number, about, text: text.clone() });
         if let Err(error) = written.and_then(|_| self.recording.settle()) {
             self.tell_popup(&top, &ToPage::NotSaved { because: error.to_string() })?;
             if let Some(mark) = &mut self.marks.open {
                 mark.popup = Popup::Open;
             }
             return Ok(());
+        }
+        if about.is_none() {
+            self.marks.saved.push(SavedEvent { mark: number, at, text });
         }
         self.advance()
     }

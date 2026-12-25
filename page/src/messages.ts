@@ -1,5 +1,5 @@
 // The edge of the page script: what leaves for the program, and what comes in from it.
-import type { FromPage, PageSettings, ToPage } from "./generated.ts";
+import type { FromPage, PageSettings, SavedEvent, ToPage } from "./generated.ts";
 
 /** Chromium puts this function only where the page script runs, so the app can't call it. */
 declare const sendToRecorder: (text: string) => void;
@@ -25,14 +25,15 @@ export const readSettings = (text: string): PageSettings => {
 };
 
 export const readMessage = (text: string): ToPage => {
-  const { kind, mark, place, words, folder, because }: Fields = readFields(text);
+  const { kind, mark, place, words, earlier, folder, because }: Fields = readFields(text);
   if (
     kind === "open-popup" &&
     typeof mark === "number" &&
     (place === "recorded" || place === "elsewhere") &&
-    (words === "recorded" || words === "left-out")
+    (words === "recorded" || words === "left-out") &&
+    Array.isArray(earlier)
   ) {
-    return { kind, mark, place, words };
+    return { kind, mark, place, words, earlier: earlier.map((event) => readEvent(event)) };
   }
   if (kind === "popup-closed") {
     return { kind };
@@ -48,15 +49,34 @@ export const readMessage = (text: string): ToPage => {
 
 type Fields = Partial<
   Record<
-    "because" | "folder" | "kind" | "mark" | "nameAttribute" | "origin" | "place" | "words",
+    | "at"
+    | "because"
+    | "earlier"
+    | "folder"
+    | "kind"
+    | "mark"
+    | "nameAttribute"
+    | "origin"
+    | "place"
+    | "text"
+    | "words",
     unknown
   >
 >;
 
-const readFields = (text: string): Fields => {
-  const parsed: unknown = JSON.parse(text);
-  if (typeof parsed !== "object" || parsed === null) {
+const fieldsOf = (value: unknown): Fields => {
+  if (typeof value !== "object" || value === null) {
     throw new TypeError("the message is not an object");
   }
-  return parsed;
+  return value;
+};
+
+const readFields = (text: string): Fields => fieldsOf(JSON.parse(text));
+
+const readEvent = (event: unknown): SavedEvent => {
+  const { mark, at, text } = fieldsOf(event);
+  if (typeof mark === "number" && typeof at === "number" && typeof text === "string") {
+    return { mark, at, text };
+  }
+  throw new TypeError("an earlier event is wrong");
 };

@@ -132,6 +132,9 @@ pub(crate) enum Recorded {
     },
     Described {
         mark: MarkNumber,
+        /// The earlier event that the user added it to.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        about: Option<MarkNumber>,
         text: Description,
     },
     Evidence {

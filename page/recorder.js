@@ -86,9 +86,9 @@ var recorder = (() => {
     throw new TypeError("the settings are wrong");
   };
   var readMessage = (text) => {
-    const { kind, mark, place, words: words2, folder, because } = readFields(text);
-    if (kind === "open-popup" && typeof mark === "number" && (place === "recorded" || place === "elsewhere") && (words2 === "recorded" || words2 === "left-out")) {
-      return { kind, mark, place, words: words2 };
+    const { kind, mark, place, words: words2, earlier, folder, because } = readFields(text);
+    if (kind === "open-popup" && typeof mark === "number" && (place === "recorded" || place === "elsewhere") && (words2 === "recorded" || words2 === "left-out") && Array.isArray(earlier)) {
+      return { kind, mark, place, words: words2, earlier: earlier.map((event) => readEvent(event)) };
     }
     if (kind === "popup-closed") {
       return { kind };
@@ -101,12 +101,19 @@ var recorder = (() => {
     }
     throw new TypeError("the message is unknown");
   };
-  var readFields = (text) => {
-    const parsed = JSON.parse(text);
-    if (typeof parsed !== "object" || parsed === null) {
+  var fieldsOf = (value) => {
+    if (typeof value !== "object" || value === null) {
       throw new TypeError("the message is not an object");
     }
-    return parsed;
+    return value;
+  };
+  var readFields = (text) => fieldsOf(JSON.parse(text));
+  var readEvent = (event) => {
+    const { mark, at, text } = fieldsOf(event);
+    if (typeof mark === "number" && typeof at === "number" && typeof text === "string") {
+      return { mark, at, text };
+    }
+    throw new TypeError("an earlier event is wrong");
   };
 
   // page/src/popup.ts
@@ -143,11 +150,14 @@ var recorder = (() => {
   .saved h2::before { background: var(--good); }
   p { margin: 0; overflow-wrap: anywhere; }
   label { display: block; font-size: 19px; line-height: 1.3; font-weight: 650; margin-bottom: 10px; }
-  textarea {
-    box-sizing: border-box; display: block; width: 100%; min-height: 6.5rem; padding: 10px 12px;
+  textarea, select {
+    box-sizing: border-box; display: block; width: 100%;
     font: inherit; color: inherit; background: var(--raised);
-    border: 1px solid var(--field-line); border-radius: 9px; resize: vertical;
+    border: 1px solid var(--field-line); border-radius: 9px;
   }
+  textarea { min-height: 6.5rem; padding: 10px 12px; resize: vertical; }
+  select { margin-bottom: 18px; padding: 4px; font-size: 14px; overflow-y: auto; }
+  option { padding: 5px 8px; border-radius: 6px; overflow: hidden; text-overflow: ellipsis; }
   .included { font-size: 13px; color: var(--quiet); margin-top: 10px; }
   [role="status"]:not(:empty) { margin-top: 12px; font-size: 14px; }
   .saved [role="status"] {
@@ -181,16 +191,36 @@ var recorder = (() => {
     }
     return words2 === "recorded" ? "Saved with it: what you did, a screenshot, the page, requests and errors." : "Saved with it: what you did and errors. Left out: what you typed, page text and a screenshot.";
   };
+  var listOf = ({ earlier }) => {
+    const isNew = make("option", { value: "", textContent: "No, a new event" });
+    const events = earlier.map((event) => {
+      const time = new Date(event.at).toLocaleTimeString();
+      return make("option", {
+        value: `${event.mark}`,
+        textContent: `Event ${event.mark}, ${time}: ${event.text}`
+      });
+    });
+    const list = make("select", { size: Math.min(earlier.length + 1, 5) }, [
+      isNew,
+      ...events.toReversed()
+    ]);
+    list.selectedIndex = 0;
+    list.setAttribute("aria-labelledby", "title");
+    return list;
+  };
   var openPopup = (opened, closed) => {
     const host = make("div");
     const root = host.attachShadow({ mode: "closed" });
     const sheet = new CSSStyleSheet();
     sheet.replaceSync(STYLE);
     root.adoptedStyleSheets = [sheet];
+    const hasEarlier = opened.earlier.length > 0;
     const title = make("h2", {
       id: "title",
-      textContent: `Event ${opened.mark}`
+      textContent: hasEarlier ? "Add to an earlier event?" : `Event ${opened.mark}`
     });
+    const list = listOf(opened);
+    list.hidden = !hasEarlier;
     const text = make("textarea", {
       id: "text",
       required: true
@@ -205,7 +235,7 @@ var recorder = (() => {
     const save = make("button", { type: "submit", className: "main" });
     name(leave, "Cancel", "Esc");
     name(save, "Save", "Ctrl Enter");
-    const question = make("div", {}, [label, text, hint]);
+    const question = make("div", {}, [list, label, text, hint]);
     const form = make("form", { noValidate: true }, [
       question,
       status,
@@ -215,6 +245,7 @@ var recorder = (() => {
     dialog.setAttribute("aria-labelledby", "title");
     text.setAttribute("aria-describedby", "hint");
     let state = "writing";
+    let about = null;
     const close = () => {
       dialog.close();
       host.remove();
@@ -241,7 +272,8 @@ var recorder = (() => {
         state = "saving";
         text.readOnly = true;
         status.textContent = "Saving\u2026";
-        send({ kind: "described", text: text.value });
+        about = list.value === "" ? null : Number(list.value);
+        send({ kind: "described", about, text: text.value });
       }
     });
     const focused2 = innermostFocus();
@@ -255,6 +287,16 @@ var recorder = (() => {
       save: () => {
         form.requestSubmit(save);
       },
+      onKey: (event) => {
+        const isEnter = event.key === "Enter";
+        const writes = event.key.length === 1 && !event.ctrlKey && !event.altKey && !event.metaKey;
+        if (root.activeElement === list && (isEnter || writes)) {
+          text.focus();
+          if (isEnter) {
+            event.preventDefault();
+          }
+        }
+      },
       leave: close,
       saved: (folder) => {
         state = "saved";
@@ -262,7 +304,7 @@ var recorder = (() => {
         save.hidden = true;
         name(leave, "Close", "Esc");
         dialog.className = "saved";
-        title.textContent = `Event ${opened.mark} saved`;
+        title.textContent = about === null ? `Event ${opened.mark} saved` : `Added to event ${about}`;
         status.textContent = folder;
         leave.focus();
       },
@@ -825,6 +867,8 @@ var recorder = (() => {
     } else if (popup !== void 0 && event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
       event.preventDefault();
       popup.save();
+    } else {
+      popup?.onKey(event);
     }
     return isHotkey;
   };

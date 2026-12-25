@@ -16,6 +16,17 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { startApp } from "./app.ts";
 import { test } from "node:test";
 
+const clickInPopup = async ({ page, devtools }: Recorder, start: string): Promise<void> => {
+  const { nodes } = await devtools.send("Accessibility.getFullAXTree");
+  const backendNodeId = nodes.find((node) =>
+    `${node.role?.value}: ${node.name?.value}`.startsWith(start),
+  )?.backendDOMNodeId;
+  assert.ok(backendNodeId !== undefined, `${start} is missing`);
+  const { model } = await devtools.send("DOM.getBoxModel", { backendNodeId });
+  const [left = 0, top = 0, right = 0, , , bottom = 0] = model.border;
+  await page.mouse.click((left + right) / 2, (top + bottom) / 2);
+};
+
 /** Types a different secret in every kind of field that must stay secret. */
 const typeSecrets = async ({ page }: Recorder): Promise<string[]> => {
   const fields = ["password", "early", "code", "card"];
@@ -148,7 +159,8 @@ void test(
 
 void test(
   "never lets the app see what happens in it, and gives the focus back",
-  record(MADE_UP, async ({ page, screen, lines }) => {
+  record(MADE_UP, async (recorder) => {
+    const { page, screen, lines } = recorder;
     await page.evaluate(() => {
       document.querySelector("dialog")?.showModal();
     });
@@ -180,6 +192,12 @@ void test(
     await page.keyboard.press("Control+Enter");
     await untilShown(screen, "saved");
     await leaveWithEscape();
+    // Now it has the list of earlier events too.
+    await openAndType();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("ArrowDown");
+    await clickInPopup(recorder, "option: No");
+    await leaveWithEscape();
     assert.equal(await seen(), seenBefore);
     assert.equal(await page.evaluate("document.activeElement.id"), "inside");
     assert.equal(await page.evaluate("scrollY"), 0, "the wheel scrolled the app behind the popup");
@@ -192,7 +210,8 @@ void test(
 
 void test(
   "works with the keyboard alone, a screen reader and at 400% zoom",
-  record(MADE_UP, async ({ page, screen, devtools }) => {
+  record(MADE_UP, async (recorder) => {
+    const { page, screen, devtools } = recorder;
     // 1280 by 1024 pixels at 400%.
     await page.setViewportSize({ width: 320, height: 256 });
     await page.keyboard.press("F9");
@@ -213,27 +232,37 @@ void test(
     await page.keyboard.type("Broken");
     await page.keyboard.press("Tab");
     await page.keyboard.press("Tab");
-    const { nodes } = await devtools.send("Accessibility.getFullAXTree");
-    const parts = nodes.filter(
-      (node) => !node.ignored && ["button", "textbox"].includes(String(node.role?.value)),
-    );
-    assert.equal(parts.length, 3);
-    await inOrder(parts, async ({ backendDOMNodeId }) => {
-      assert.ok(backendDOMNodeId !== undefined);
-      await devtools.send("DOM.scrollIntoViewIfNeeded", { backendNodeId: backendDOMNodeId });
-      const { model } = await devtools.send("DOM.getBoxModel", {
-        backendNodeId: backendDOMNodeId,
-      });
-      const [left = -1, top = -1, right = Infinity, , , bottom = Infinity] = model.border;
-      assert.ok(
-        left >= 0 && right <= 320 && top >= 0 && bottom <= 256,
-        `cut off: ${model.border.join(" ")}`,
+    const showsWhole = async (roles: readonly string[]): Promise<void> => {
+      const { nodes } = await devtools.send("Accessibility.getFullAXTree");
+      const parts = nodes.filter(
+        (node) => !node.ignored && roles.includes(String(node.role?.value)),
       );
-    });
+      assert.deepEqual(
+        parts.map((node) => String(node.role?.value)),
+        roles,
+      );
+      await inOrder(parts, async ({ backendDOMNodeId }) => {
+        assert.ok(backendDOMNodeId !== undefined);
+        await devtools.send("DOM.scrollIntoViewIfNeeded", { backendNodeId: backendDOMNodeId });
+        const { model } = await devtools.send("DOM.getBoxModel", {
+          backendNodeId: backendDOMNodeId,
+        });
+        const [left = -1, top = -1, right = Infinity, , , bottom = Infinity] = model.border;
+        assert.ok(
+          left >= 0 && right <= 320 && top >= 0 && bottom <= 256,
+          `cut off: ${model.border.join(" ")}`,
+        );
+      });
+    };
+    await showsWhole(["textbox", "button", "button"]);
     await page.keyboard.press("Enter");
     await untilShown(screen, "saved");
     await page.keyboard.press("Enter");
     await untilShown(screen, "Orders");
+    await inOrder(["Second", "Third", "Fourth"], (text) => mark(recorder, text));
+    await page.keyboard.press("F9");
+    await untilShown(screen, "Add to an earlier event?");
+    await showsWhole(["listbox", "textbox", "button", "button"]);
   }),
 );
 
@@ -260,6 +289,46 @@ void test(
     }
     const problems = lines.filter((line) => line.includes('"kind":"problem"'));
     assert.deepEqual(problems, []);
+  }),
+);
+
+void test(
+  "adds to an earlier event only if one is picked, and typing at once makes a new one",
+  record(MADE_UP, async (recorder) => {
+    const { page, screen, lines } = recorder;
+    await mark(recorder, "First");
+    await mark(recorder, "Second");
+    const addTo = async (event: number, pick: () => Promise<void>, text: string): Promise<void> => {
+      await page.keyboard.press("F9");
+      const shown = await untilShown(screen, "dialog: Add to an earlier event?");
+      const events = shown.filter((line) => line.startsWith("option: "));
+      assert.equal(events[0], "option: No, a new event");
+      assert.match(events[1] ?? "", /^option: Event 2, .*\d:\d\d.*: Second$/u);
+      assert.match(events[2] ?? "", /^option: Event 1, .*\d:\d\d.*: First$/u);
+      assert.equal(events.length, 3, "what was added to an event is not one of its own");
+      await pick();
+      await page.keyboard.type(text);
+      await page.keyboard.press("Control+Enter");
+      await untilShown(screen, `Added to event ${event}`);
+      await page.keyboard.press("Escape");
+    };
+    const pickWithKeys = (): Promise<void> =>
+      inOrder(["Shift+Tab", "ArrowDown", "ArrowDown", "Enter"], (key) => page.keyboard.press(key));
+    await addTo(1, pickWithKeys, "Third");
+    await addTo(2, () => clickInPopup(recorder, "option: Event 2"), "Fourth");
+    const recording = await lines();
+    const described = recording.flatMap(
+      (line) => line.match(/(?<="described",).*(?=\}\}$)/u) ?? [],
+    );
+    assert.deepEqual(described, [
+      '"mark":1,"text":"First"',
+      '"mark":2,"text":"Second"',
+      '"mark":3,"about":1,"text":"Third"',
+      '"mark":4,"about":2,"text":"Fourth"',
+    ]);
+    const evidence = recording.filter((line) => line.includes('"kind":"evidence"'));
+    const parts = evidence.map((line) => line.match(/"is":"recorded"/gu)?.length);
+    assert.deepEqual(parts, [4, 4, 4, 4], "each has a screenshot, page and trace of its own");
   }),
 );
 

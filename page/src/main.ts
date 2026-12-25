@@ -50,6 +50,8 @@ const onKey = (event: KeyboardEvent): boolean => {
   } else if (popup !== undefined && event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
     event.preventDefault();
     popup.save();
+  } else {
+    popup?.onKey(event);
   }
   return isHotkey;
 };

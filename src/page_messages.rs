@@ -52,6 +52,8 @@ pub(crate) enum ToPage {
         mark: MarkNumber,
         place: Place,
         words: WordsAre,
+        /// What the user can add to instead, the oldest first.
+        earlier: Vec<SavedEvent>,
     },
     Saved {
         folder: String,
@@ -70,6 +72,16 @@ pub(crate) enum ToPage {
 pub(crate) enum Place {
     Recorded,
     Elsewhere,
+}
+
+/// An event of this recording whose words are on the disk.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct SavedEvent {
+    pub(crate) mark: MarkNumber,
+    /// When F9 was pressed.
+    pub(crate) at: Millis,
+    pub(crate) text: Description,
 }
 
 /// The first press of F9 in a recording is 1.
@@ -97,6 +109,8 @@ pub(crate) enum FromPage {
         secrets: Secrets,
     },
     Described {
+        /// The earlier event that the user adds to. A new event has none.
+        about: Option<MarkNumber>,
         text: Description,
     },
     Cancelled {},
@@ -170,7 +184,7 @@ pub(crate) enum Secrets {
 }
 
 /// What the user wrote in the popup. Never empty.
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(try_from = "String")]
 pub(crate) struct Description(pub(crate) String);
@@ -319,6 +333,7 @@ mod tests {
             Millis::decl(&config),
             Secrets::decl(&config),
             Description::decl(&config),
+            SavedEvent::decl(&config),
             FieldNumber::decl(&config),
             TypedBy::decl(&config),
             TypedText::decl(&config),

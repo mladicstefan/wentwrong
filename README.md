@@ -15,7 +15,7 @@ A Chromium window opens and records only this address, in every tab, frame and w
 
 | Key | Does |
 | :--- | :--- |
-| F9 | Marks the bug as event 1, 2, 3 and asks what went wrong |
+| F9 | Marks the bug as event 1, 2, 3 and asks what went wrong. To add to an earlier event instead, pick it in the list first |
 | Ctrl Enter | Saves it |
 | Esc | Cancels |
 
