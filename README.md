@@ -4,7 +4,7 @@ wentwrong is a local session recorder for debugging web apps with AI agents. It 
 
 Press F9 when something breaks and type what went wrong. This puts a marker in the recording. An agent such as Claude Code then queries the events before the marker from the command line.
 
-![An orders page with the F9 popup, which asks "What went wrong?"](popup.png)
+![A user reports with F9 that order 1043 still says Waiting. An AI agent runs "wentwrong show 1", finds a request to /api/orders/undefined/ship and corrects the field name in orders.js. After that the order ships.](demo.gif)
 
 It opens its own Chromium window, so your app needs no extension, SDK or code change. Recordings are files on your computer, and wentwrong uploads nothing. It is written in Rust and TypeScript.
 
@@ -13,12 +13,12 @@ A page has a button that ships an order. The order still says "Waiting" after th
 
 ```
 event-1 "Order 1043 still says Waiting after I shipped it."
--0.6s #12 click 157,93 button "Ship order 1043"
--0.6s #14 POST /api/orders/1043/ship (Fetch) 500, answer #15 after 2 ms, in ship /orders.js:2:24
--0.6s #16 ERROR TypeError "Cannot read properties of undefined (reading 'label')", in ship /orders.js:4:59
+-0.6s #16 click 594,223 button "Ship order 1043"
+-0.6s #18 POST /api/orders/undefined/ship (Fetch) 404, answer #19 after 2 ms, in ship /orders.js:4:24
+-0.6s #20 ERROR Error "Uncaught (in promise): Error: Order not shipped: 404", in ship /orders.js:5:25
 ```
 
-The server answered 500, and line 4 of `orders.js` did not expect that.
+The request asks for order `undefined`. Line 4 of `orders.js` reads `order.orderId`, but the field is called `id`.
 
 ## Install
 You need Linux, Chromium and Rust 1.91 or newer, stable or nightly. It was tested with Chromium 159.
@@ -49,7 +49,7 @@ A Chromium window opens. wentwrong records only this address, in every tab, fram
 ```sh
 wentwrong show 1                 # the 10 seconds before event 1
 wentwrong show 1 --before 60s    # the minute before it
-wentwrong line 16                # everything recorded about #16
+wentwrong line 18                # everything recorded about #18
 ```
 
 On a one-minute recording of a real app, the 10 seconds before a marker took about 600 tokens with `show`. The raw events took about 30,000.
