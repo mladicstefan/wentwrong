@@ -105,12 +105,16 @@ pub(crate) fn step_of(input: &Input) -> Becomes {
         Input::Scroll { left, top, element } => {
             Step::Scroll { what: label(element), from: Spot(*left, *top), to: Spot(*left, *top) }
         }
-        Input::KeyDown { key, held, element } => {
+        Input::KeyDown { key, held, repeat, element } => {
             let what = label(element);
             let with = held.0.iter().fold(String::new(), |with, key| format!("{with}{key:?}+"));
             match key {
-                Key::Named { name, .. } if name == "Shift" => {
-                    return Becomes::LeftOut("presses of Shift".to_owned());
+                // Some laptops send `WakeUp` for their Fn key, about 25 times a second.
+                Key::Named { name, .. } if matches!(name.as_str(), "Shift" | "WakeUp") => {
+                    return Becomes::LeftOut(format!("presses of {name}"));
+                }
+                Key::Named { name: key, .. } | Key::Text { text: key, .. } if *repeat => {
+                    Step::Other(format!("hold {with}{key} in {what}"))
                 }
                 Key::Named { name, .. } if with == format!("{name}+") => Step::Other(format!("key {name} in {what}")),
                 Key::Named { name, .. } => Step::Other(format!("key {with}{name} in {what}")),
@@ -130,7 +134,7 @@ pub(crate) fn step_of(input: &Input) -> Becomes {
 }
 
 /// The app's own name for a control, or what a user would call it.
-fn label(element: &Element) -> Control {
+pub(crate) fn label(element: &Element) -> Control {
     let own = element.id.as_ref().map(|id| shortened(id, NAME));
     let name = match &element.name {
         Words::Recorded { text } if !text.is_empty() => {
@@ -212,6 +216,8 @@ mod tests {
             &small,
             &big,
             &small.replace("#a", same_name),
+            &small.replace("#a", r#""repeat":true,#a"#),
+            r#""key-down","key":{"is":"named","name":"WakeUp","code":""},"held":[],#a"#,
             r#""key-down","key":{"is":"secret"},"held":[],#a"#,
             &all,
             r#""wheel","x":1,"y":1,"right":0,"down":9,"held":[]"#,
@@ -229,6 +235,7 @@ mod tests {
             "release 90,6 b",
             "type \"aB\" in a",
             "type \"a\" in a",
+            "hold a in a",
             "type a secret in a",
             "key Control+a in a",
             "scroll a 0,10 to 0,30",

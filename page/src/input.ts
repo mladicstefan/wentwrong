@@ -160,7 +160,8 @@ export const recordInput = (settings: PageSettings): void => {
     const key = keyOf(event, target, settings);
     if (key !== undefined) {
       const element = describe(target, settings);
-      note(at, { input: "key-down", key, held: heldOf(event), element });
+      const held = heldOf(event);
+      note(at, { input: "key-down", key, held, repeat: event.repeat, element });
     }
   });
   listen("keyup", (event, at) => {

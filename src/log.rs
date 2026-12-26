@@ -3,7 +3,7 @@
 
 use crate::address::{Address, Data};
 use crate::chromium::{Ignored, StackTrace};
-use crate::page_messages::{Description, Input, MarkNumber, Millis, Place, Words};
+use crate::page_messages::{Description, Element, Input, MarkNumber, Millis, Place, Words};
 use crate::privacy::Privacy;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -22,7 +22,7 @@ pub(crate) const FILE: &str = "recording.jsonl";
 pub(crate) struct EventId(pub(crate) u64);
 
 /// The first tab is 1.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub(crate) struct TabNumber(pub(crate) u32);
 
@@ -124,6 +124,13 @@ pub(crate) enum Recorded {
     },
     SocketClosed {
         request: EventId,
+    },
+    /// A text that was another one for a moment. `at` is when it changed.
+    TextFlickered {
+        element: Element,
+        text: Words,
+        seen: Vec<Words>,
+        lasted: Millis,
     },
     /// The user pressed F9.
     Mark {

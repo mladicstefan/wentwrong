@@ -120,6 +120,17 @@ void test(
     );
     const all = `${PLANTED} TYPED`.split(" ").map((name) => `${name}-TEXT`);
     assert.deepEqual(await everything(recorder), all);
+    await page.keyboard.down("F2");
+    await page.keyboard.down("F2");
+    await page.keyboard.up("F2");
+    const held = await until("both presses", async () => {
+      const presses = (await lines()).filter((line) => /"key-down".*"F2"/u.test(line));
+      return presses.length === 2 ? presses : undefined;
+    });
+    assert.deepEqual(
+      held.map((line) => line.includes('"repeat":true')),
+      [false, true],
+    );
   }),
 );
 
@@ -364,5 +375,42 @@ void test(
     await appHears("pointerup ");
     await appHears("mouseup ");
     await appHears("keyup b");
+  }),
+);
+
+void test(
+  "records a text that is another one for a moment, never a typed password in it",
+  record(MADE_UP, async (recorder) => {
+    const { page, lines } = recorder;
+    await page.locator("#password").pressSequentially("Secret-1");
+    await page.evaluate(`(async () => {
+      const wait = (time) => new Promise((done) => setTimeout(done, time));
+      const mirror = document.body.appendChild(document.createElement("output"));
+      for (const text of ["*", "S", "*"]) {
+        mirror.textContent = text;
+        await wait(40);
+      }
+      document.activeElement.blur();
+      const form = '<form><textarea name="api_key">FIELD-SECRET</textarea></form>';
+      for (const html of ["", form, "", "NEVER-DRAWN"]) {
+        mirror.innerHTML = html;
+        await wait(html === "NEVER-DRAWN" ? 0 : 40);
+      }
+      mirror.innerHTML = "UNSEEN";
+      await null;
+      mirror.innerHTML = "NEVER-DRAWN";
+      const place = document.body.appendChild(document.createElement("output"));
+      for (const text of ["GOOD-TEXT", "SHORT-TEXT", "GOOD-TEXT", "Secret-1", "GOOD-TEXT", "NEW-TEXT"]) {
+        place.textContent = text;
+        await wait(40);
+      }
+      await wait(1100);
+      place.textContent = "GOOD-TEXT";
+    })()`);
+    await mark(recorder, "MY-DESCRIPTION");
+    const flickers = (await lines()).filter((line) => line.includes('"text-flickered"'));
+    assert.equal(flickers.length, 2, flickers.join("\n"));
+    assert.match(flickers[0] ?? "", /"text":"GOOD-TEXT".*"seen":\[[^\]]*"text":"SHORT-TEXT"/u);
+    assert.deepEqual(await findOnDisk(recorder, ["Secret-1"]), []);
   }),
 );

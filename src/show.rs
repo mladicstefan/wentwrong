@@ -2,10 +2,11 @@
 //! `RECORDING.md` says what is shortened.
 
 use crate::log::{EventId, TabNumber, WorkerNumber};
-use crate::page_messages::Place;
+use crate::noise::Noise;
+use crate::page_messages::{Millis, Place};
 use crate::reading::{self, Argument, Body, Event, Found, Line, Part, Property, ReadError, Stack, Value};
 use crate::settings::{Before, Question};
-use crate::steps::{Becomes, LONG, NAME, Step, quoted, shortened, step_of, words};
+use crate::steps::{Becomes, LONG, NAME, Step, label, quoted, shortened, step_of, words};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -63,10 +64,12 @@ fn heading(found: &Found) -> String {
 
 /// What came back for a request in the same time.
 #[derive(Debug, Default)]
-struct Outcome {
+pub(crate) struct Outcome<'a> {
     asked: f64,
-    status: Option<u16>,
-    failed: bool,
+    pub(crate) status: Option<u16>,
+    pub(crate) failed: bool,
+    /// The answer, if it is a text.
+    pub(crate) body: Option<&'a str>,
     /// In the order in which it came.
     words: Vec<String>,
 }
@@ -77,7 +80,7 @@ struct Story<'a> {
     tab: Option<TabNumber>,
     /// Not repeated in every address.
     site: &'a str,
-    outcomes: BTreeMap<EventId, Outcome>,
+    outcomes: BTreeMap<EventId, Outcome<'a>>,
 }
 
 fn story(found: &Found) -> String {
@@ -92,8 +95,10 @@ fn story(found: &Found) -> String {
     if found.unreadable > 0 {
         let _ = left_out.insert("lines that this version can't read".to_owned(), found.unreadable);
     }
+    let mut noise = Noise::new(&found.development_sockets);
     for line in &found.before {
-        let next = match story.line(line) {
+        let becomes = noise.name(line, story.outcomes.get(&line.id)).map_or_else(|| story.line(line), Becomes::LeftOut);
+        let next = match becomes {
             Becomes::Step(step) => step,
             Becomes::Told => continue,
             Becomes::LeftOut(what) => {
@@ -130,15 +135,18 @@ fn story(found: &Found) -> String {
 }
 
 /// By the number of the request. Only for requests in `lines`.
-fn outcomes(lines: &[Line]) -> BTreeMap<EventId, Outcome> {
+fn outcomes(lines: &[Line]) -> BTreeMap<EventId, Outcome<'_>> {
     let requests = lines.iter().filter(|line| matches!(line.event, Event::Request { .. }));
     let start = |line: &Line| (line.id, Outcome { asked: line.at.0, ..Outcome::default() });
-    let mut all: BTreeMap<EventId, Outcome> = requests.map(start).collect();
+    let mut all: BTreeMap<EventId, Outcome<'_>> = requests.map(start).collect();
     for line in lines {
         let Some((request, words)) = reply(line) else { continue };
         let Some(outcome) = all.get_mut(&request) else { continue };
         if let Event::Answer { status, .. } = line.event {
             outcome.status = Some(status);
+        }
+        if let Event::AnswerBody { body: Body::Text { text }, .. } = &line.event {
+            outcome.body = Some(text);
         }
         outcome.failed |= matches!(line.event, Event::RequestFailed { .. });
         outcome.words.push(format!("{words} after {:.0} ms", line.at.0 - outcome.asked));
@@ -173,7 +181,8 @@ fn reply(line: &Line) -> Option<(EventId, String)> {
         | Event::Described { .. }
         | Event::Evidence { .. }
         | Event::MarkDropped { .. }
-        | Event::Problem { .. } => None,
+        | Event::Problem { .. }
+        | Event::TextFlickered { .. } => None,
     }
 }
 
@@ -211,6 +220,16 @@ impl Story<'_> {
             }
             Event::SocketMessage { request: EventId(request), from, body } => {
                 other(format!("socket #{request}: {from} sent {}", content(body)))
+            }
+            Event::TextFlickered { element, text, seen, lasted } => {
+                let seen: Vec<String> = seen.iter().map(words).collect();
+                let Millis(lasted) = lasted;
+                other(format!(
+                    "text {} was {} for {lasted} ms in {}",
+                    words(text),
+                    seen.join(", then "),
+                    label(element)
+                ))
             }
             Event::Console { level, arguments, stack } => {
                 let said: Vec<String> = arguments.iter().map(argument).collect();
@@ -334,14 +353,14 @@ fn one_line(text: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{answer, plain_json};
     use crate::page_messages::MarkNumber;
     use crate::settings::{Before, Question};
     use std::{env, fs, process};
 
     /// What `show 1 --before 10s` says about these events, each with its time in milliseconds.
-    fn told(name: &str, events: &[(u32, &str)], after: &str) -> String {
+    pub(crate) fn told(name: &str, events: &[(u32, &str)], after: &str) -> String {
         let folder = env::temp_dir().join(format!("recorder-show-{name}-{}", process::id()));
         fs::create_dir_all(&folder).unwrap();
         let lines = events
@@ -379,6 +398,11 @@ mod tests {
             (2_000, r#""problem","because":"MUCH-TOO-EARLY""#),
             (17_000, r#""problem","because":"twice""#),
             (17_100, r#""problem","because":"twice""#),
+            (18_000, r#""address","address":"http://a.example/b""#),
+            (18_100, r#""problem","because":"between""#),
+            (18_200, r#""address","address":"http://a.example/b""#),
+            (18_300, r#""left""#),
+            (18_400, r#""address","address":"http://a.example/b""#),
             (30_000, r#""mark","mark":11,"place":"recorded""#),
             MARK,
             (20_500, r#""answer","request":11,"status":200"#),
@@ -391,16 +415,20 @@ mod tests {
             ),
             DESCRIBED,
         ];
-        let expected = r#"event-1 "Wrong total" on http://a.example/orders
+        let expected = r#"event-1 "Wrong total" on http://a.example/b
 last 10 s, times count from F9:
 -7.0s #5 POST /pay (Fetch) FAILED: no route after 40 ms
 -6.0s #7 request #2: 500, answer #7
 -5.9s #8 GET http://b.example/y.js (Script) 200, answer #9 after 10 ms, FAILED: cut off after 20 ms
 -5.8s #11 POST /late (Fetch) sent #12 3 characters after 0 ms, no answer recorded before F9
--4.0s #21 the recorder could not do something: HEARD-LATE
--3.8s #23 console error null "TypeError: boom" "Object {a: \"1, …}"
+-4.0s #26 the recorder could not do something: HEARD-LATE
+-3.8s #28 console error null "TypeError: boom" "Object {a: \"1, …}"
 -3.0s #15 the recorder could not do something: twice (2 times)
-not shown: 2 lines that this version can't read, 1 scripts, styles, fonts and images answered without error
+-2.0s #17 page is now /b
+-1.9s #18 the recorder could not do something: between
+-1.7s #20 page left the app
+-1.6s #21 page is now /b
+not shown: 2 lines that this version can't read, 1 scripts, styles, fonts and images answered without error, 1 times a page kept its address
 "#;
         // The end of the last line was lost in a crash.
         let said = told("all", &events, r#"{"id":99,"at":19"#);

@@ -124,6 +124,14 @@ pub(crate) enum FromPage {
         adds_to: Option<MarkNumber>,
     },
     Cancelled {},
+    /// A text of the page changed and was back a moment later.
+    TextFlickered {
+        at: Millis,
+        element: Element,
+        text: Words,
+        seen: Vec<Words>,
+        lasted: Millis,
+    },
     /// Something was typed in a secret field of any page. It is only kept in memory.
     SecretTyped {
         field: FieldNumber,
@@ -230,16 +238,60 @@ pub(crate) struct TimedInput {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "input", rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) enum Input {
-    PointerMove { x: f64, y: f64 },
-    PointerDown { x: f64, y: f64, button: i8, pointer: Pointer, element: Element },
-    PointerUp { x: f64, y: f64, button: i8, pointer: Pointer, element: Element },
-    PointerCancel { pointer: Pointer },
-    Wheel { x: f64, y: f64, right: f64, down: f64, held: Held },
-    Scroll { left: f64, top: f64, element: Element },
-    KeyDown { key: Key, held: Held, element: Element },
-    KeyUp { key: Key, element: Element },
-    Paste { text: Words, element: Element },
-    Size { width: i32, height: i32, scale: f64 },
+    PointerMove {
+        x: f64,
+        y: f64,
+    },
+    PointerDown {
+        x: f64,
+        y: f64,
+        button: i8,
+        pointer: Pointer,
+        element: Element,
+    },
+    PointerUp {
+        x: f64,
+        y: f64,
+        button: i8,
+        pointer: Pointer,
+        element: Element,
+    },
+    PointerCancel {
+        pointer: Pointer,
+    },
+    Wheel {
+        x: f64,
+        y: f64,
+        right: f64,
+        down: f64,
+        held: Held,
+    },
+    Scroll {
+        left: f64,
+        top: f64,
+        element: Element,
+    },
+    KeyDown {
+        key: Key,
+        held: Held,
+        /// The key is being held down. Older recordings don't say it.
+        #[serde(default)]
+        repeat: bool,
+        element: Element,
+    },
+    KeyUp {
+        key: Key,
+        element: Element,
+    },
+    Paste {
+        text: Words,
+        element: Element,
+    },
+    Size {
+        width: i32,
+        height: i32,
+        scale: f64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
