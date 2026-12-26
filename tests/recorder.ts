@@ -13,7 +13,8 @@ import { tmpdir } from "node:os";
 const PROGRAM = path.resolve(import.meta.dirname, "../target/debug/wentwrong");
 const CHROMIUM = process.env["CHROMIUM"] ?? "chromium";
 
-const TRIES = 200;
+/** 30 seconds. On GitHub a crashing page took 8 to end, because the system writes down its memory. */
+const TRIES = 600;
 
 /** Asks again until there is an answer. */
 export const until = async <Found>(
@@ -118,12 +119,17 @@ export const startRecorder = async (
   const options = "--headless --no-sandbox --window-size=1200,800 --remote-debugging-port=0";
   await writeFile(chrome, `#!/bin/sh\nexec "${CHROMIUM}" ${options} "$@"\n`, { mode: 0o755 });
 
+  const state = path.join(folder, "wentwrong");
   const program = spawn(PROGRAM, [url, ...flags], {
     cwd: folder,
-    env: { ...process.env, CHROMIUM: chrome, XDG_STATE_HOME: folder },
+    // Chromium's own files belong to what a test finds on the disk.
+    env: { ...process.env, CHROMIUM: chrome, XDG_STATE_HOME: folder, XDG_CONFIG_HOME: state },
     stdio: ["ignore", "ignore", "inherit"],
   });
-  const state = path.join(folder, "wentwrong");
+  // After a failed test nobody else ends it, and the run would wait for it forever.
+  process.once("exit", () => {
+    program.kill();
+  });
   const port = await until("Chromium", async () => {
     const files = await readdir(path.join(state, "chromium")).catch((): string[] => []);
     return files.includes("DevToolsActivePort")
@@ -147,9 +153,11 @@ export const startRecorder = async (
     const log = files.find(({ name }) => name.endsWith("recording.jsonl"));
     return (log?.bytes.toString() ?? "").split("\n").filter((line) => line !== "");
   };
-  await until("the first input", async () =>
-    (await lines()).some((line) => line.includes(`"input":"size"`)) ? true : undefined,
-  );
+  await until("all that the app starts by itself", async () => {
+    const all = (await lines()).join("\n");
+    const own = ['"input":"size"', '"kind":"worker-started"', '"kind":"server-message"'];
+    return own.every((one) => all.includes(one)) ? true : undefined;
+  });
   return {
     page,
     devtools,

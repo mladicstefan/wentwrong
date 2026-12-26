@@ -14,6 +14,7 @@ use crate::page::Browser;
 use crate::page_messages::{FromPage, MarkNumber, Millis, Place, TimedInput, Words};
 use crate::pipe::{Answer, CommandId, Message, PipeError};
 use crate::privacy::Privacy;
+use crate::programs;
 use crate::requests::{Requests, To};
 use crate::settings::Settings;
 use crate::targets::{Kind, PageScript, Target, Targets};
@@ -169,6 +170,7 @@ impl<'a> Session<'a> {
     fn on_answer(&mut self, from: Option<&SessionId>, waiting: Waiting, answer: Answer) -> Result<(), SessionError> {
         match waiting {
             Waiting::Version => {
+                programs::stop_crash_reports(&self.settings.folder)?;
                 let started = Recorded::Started {
                     format: 2,
                     recorder: env!("CARGO_PKG_VERSION"),

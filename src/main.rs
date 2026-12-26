@@ -77,10 +77,8 @@ fn run() -> Result<(), Failure> {
 }
 
 fn start(settings: &Settings) -> Result<(), Failure> {
-    let profile = settings.folder.join("chromium");
-    log::private_folder(&profile)?;
     let recording = Recording::create(&settings.folder.join(RECORDINGS))?;
-    let Chromium { mut process, to, from } = programs::start_chromium(&settings.chromium, &profile)
+    let Chromium { mut process, to, from } = programs::start_chromium(&settings.chromium, &settings.folder)
         .map_err(|error| Failure::NoChromium(settings.chromium.display().to_string(), error))?;
     let warning = match settings.app.data {
         Data::MadeUp => {
@@ -112,6 +110,8 @@ Still saved: addresses without what follows ? or #, and your own names for contr
         record(to, &inbox, recording, settings)
     });
     let _status = process.wait()?;
+    // Again, for a second start that ended before Chromium ran, because the first one still does.
+    programs::stop_crash_reports(&settings.folder)?;
     result
 }
 

@@ -61,6 +61,7 @@ Everything is saved unless you say that the data can be real. The first version 
 
 - Recording covers only the address the program was started with. Other addresses in the same window are not recorded, and the popup says so.
 - The window is incognito. Otherwise Chromium itself kept a typed password in its files, which a test found. So you sign in again at each start.
+- When a page crashes, Chromium keeps no crash report. One held a typed password, which a test found.
 - Recordings stay on this computer, readable only by you, for 14 days. A worker sends what it reads to Anthropic.
 - A website's text can contain instructions for an AI. The worker gets it marked as data.
 
