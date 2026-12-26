@@ -5,6 +5,7 @@ import { readMessage, readSettings, send } from "./messages.ts";
 import { focusOn, innermostFocus, pagesAround, scriptAtTop, scriptIn } from "./frames.ts";
 import { framesInside, watchSecretFields } from "./secrets.ts";
 import { makeShield } from "./shield.ts";
+import { watchTexts } from "./flicker.ts";
 
 export { secretsOnScreen } from "./secrets.ts";
 export { readPage } from "./page.ts";
@@ -118,6 +119,7 @@ export const start = (): void => {
   // An empty frame has no address of its own, but it has the origin of the page that made it.
   if (globalThis.origin === settings.origin) {
     recordInput(settings);
+    watchTexts(settings);
   }
 };
 start();

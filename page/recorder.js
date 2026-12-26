@@ -522,7 +522,7 @@ var recorder = (() => {
     return labels.map((label) => label.textContent).join(" ");
   };
   var pathOf = (element) => {
-    const steps = [];
+    const steps2 = [];
     let current = element;
     for (; ; ) {
       const { parentElement, localName } = current;
@@ -531,15 +531,15 @@ var recorder = (() => {
       const sameKind = [...parent?.children ?? []].filter((child) => child.localName === localName);
       const step = sameKind.length > 1 ? `${localName}:nth-of-type(${sameKind.indexOf(current) + 1})` : localName;
       if (parentElement !== null) {
-        steps.unshift(" > ", step);
+        steps2.unshift(" > ", step);
         current = parentElement;
       } else if (parent instanceof view.ShadowRoot) {
-        steps.unshift(" >>> ", step);
+        steps2.unshift(" >>> ", step);
         current = parent.host;
       } else if (view.frameElement === null) {
-        return [view.parent === view ? "" : "? >>> ", step, ...steps].join("");
+        return [view.parent === view ? "" : "? >>> ", step, ...steps2].join("");
       } else {
-        steps.unshift(" >>> ", step);
+        steps2.unshift(" >>> ", step);
         current = view.frameElement;
       }
     }
@@ -669,7 +669,8 @@ var recorder = (() => {
       const key = keyOf(event, target, settings2);
       if (key !== void 0) {
         const element = describe(target, settings2);
-        note(at, { input: "key-down", key, held: heldOf(event), element });
+        const held = heldOf(event);
+        note(at, { input: "key-down", key, held, repeat: event.repeat, element });
       }
     });
     listen("keyup", (event, at) => {
@@ -778,6 +779,93 @@ var recorder = (() => {
       }
     };
   };
+
+  // page/src/flicker.ts
+  var MOMENT_MS = 1e3;
+  var LONGEST_TEXT = 200;
+  var MOST_STEPS = 5;
+  var MOST_PER_PLACE = 20;
+  var MOST_AT_ONCE = 5;
+  var NOT_A_TEXT = "input, textarea, [contenteditable], script, style";
+  var steps = /* @__PURE__ */ new WeakMap();
+  var noted = /* @__PURE__ */ new WeakMap();
+  var watchTexts = (settings2) => {
+    const observer = new MutationObserver((records) => {
+      const now = performance.now();
+      const focused2 = innermostFocus();
+      const isTypingSecret = focused2 !== null && (isSecret(focused2) || mayHideField(focused2));
+      let sent = 0;
+      for (const [node, change] of changesIn(records)) {
+        if (isTypingSecret) {
+          steps.delete(node);
+          continue;
+        }
+        const flicker = follow(node, change, now);
+        const place = node instanceof Element ? node : node.parentElement;
+        const times = noted.get(node) ?? 0;
+        if (flicker !== void 0 && place !== null && times < MOST_PER_PLACE && sent < MOST_AT_ONCE && isShown(place)) {
+          sent += 1;
+          noted.set(node, times + 1);
+          flush();
+          send({
+            kind: "text-flickered",
+            at: Math.round(performance.timeOrigin + flicker.since),
+            element: describe(place, settings2),
+            text: words(flicker.text, settings2),
+            seen: flicker.seen.map((text) => words(text, settings2)),
+            lasted: Math.round(now - flicker.since)
+          });
+        }
+      }
+    });
+    const observe = () => {
+      observer.observe(document, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+        characterDataOldValue: true
+      });
+    };
+    observe();
+    addEventListener("readystatechange", observe, { capture: true, passive: true });
+  };
+  var changesIn = (records) => {
+    const changes = /* @__PURE__ */ new Map();
+    for (const { target, oldValue, removedNodes, addedNodes } of records) {
+      const known = changes.get(target);
+      if (target instanceof Text) {
+        changes.set(target, { from: known?.from ?? oldValue ?? "", to: target.data });
+      } else if (target instanceof Element) {
+        changes.set(target, {
+          from: (known?.from ?? "") + textOf(removedNodes),
+          to: (known?.to ?? "") + textOf(addedNodes)
+        });
+      }
+    }
+    return changes;
+  };
+  var textOf = (nodes) => [...nodes].filter(
+    (node) => node instanceof Text || node instanceof Element && !node.matches(NOT_A_TEXT) && node.querySelector(NOT_A_TEXT) === null
+  ).map((node) => node.textContent).join("");
+  var follow = (node, { from, to }, now) => {
+    if (from === to) {
+      return void 0;
+    }
+    if (from.length > LONGEST_TEXT || to.length > LONGEST_TEXT) {
+      steps.delete(node);
+      return void 0;
+    }
+    const frame = document.timeline.currentTime;
+    const known = steps.get(node) ?? [];
+    const all = known.at(-1)?.text === from ? known : [{ text: from, since: 0, frame: null }];
+    const seen = all.filter((step) => step.frame !== frame);
+    const between = seen.slice(seen.findLastIndex(({ text }) => text === to) + 1);
+    const since = between[0]?.since ?? now;
+    const isBack = between.length > 0 && between.length < seen.length && now - since < MOMENT_MS;
+    steps.set(node, [...isBack ? [] : seen.slice(-MOST_STEPS), { text: to, since: now, frame }]);
+    return isBack ? { text: to, seen: between.map(({ text }) => text), since } : void 0;
+  };
+  var isShown = (place) => place.checkVisibility() && !isSecret(place) && !(place instanceof HTMLElement && place.isContentEditable);
 
   // page/src/page.ts
   var copyState = (from, to) => {
@@ -906,6 +994,7 @@ var recorder = (() => {
     watchSecretFields();
     if (globalThis.origin === settings.origin) {
       recordInput(settings);
+      watchTexts(settings);
     }
   };
   start();

@@ -1,11 +1,12 @@
 //! Finds a place in a recording. The file can be large, so it is read from its end, and only as far as needed.
 
 use crate::log::{self, EventId, TabNumber, WorkerNumber};
-use crate::page_messages::{Description, Input, MarkNumber, Millis, Place, Words, parse_line, time_of_line};
+use crate::noise::is_hot_reload;
+use crate::page_messages::{Description, Element, Input, MarkNumber, Millis, Place, Words, parse_line, time_of_line};
 use crate::settings::{Before, Source};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -55,6 +56,7 @@ pub(crate) enum Event {
     ServerMessage { request: EventId, name: Words, text: Words },
     SocketMessage { request: EventId, from: String, body: Body },
     SocketClosed { request: EventId },
+    TextFlickered { element: Element, text: Words, seen: Vec<Words>, lasted: Millis },
     Mark { mark: MarkNumber, place: Place },
     Described { mark: MarkNumber, text: Description, adds_to: Option<MarkNumber> },
     Evidence { mark: MarkNumber, parts: BTreeMap<String, Part> },
@@ -140,6 +142,8 @@ pub(crate) struct Found {
     pub(crate) added: Vec<MarkNumber>,
     /// In the order in which it happened, without the mark.
     pub(crate) before: Vec<Line>,
+    /// The sockets of a development server that are heard in `before`. They can have been opened long ago.
+    pub(crate) development_sockets: BTreeSet<EventId>,
     /// Lines that this version can't read. They may belong here.
     pub(crate) unreadable: usize,
 }
@@ -182,10 +186,19 @@ pub(crate) fn whole_line(folder: &Path, id: EventId) -> Result<String, ReadError
 
 pub(crate) fn before_mark(folder: &Path, mark: MarkNumber, time: Before) -> Result<Found, ReadError> {
     let find = |text: &str, whole| find_mark(text, whole, mark, time);
-    from_the_end(folder, find)?.ok_or_else(|| {
+    let mut found = from_the_end(folder, find)?.ok_or_else(|| {
         let MarkNumber(number) = mark;
         ReadError::NoMark { mark: number, folder: folder.to_owned(), others: others_with(folder, mark) }
-    })
+    })?;
+    let socket = |line: &Line| if let Event::SocketMessage { request, .. } = line.event { Some(request) } else { None };
+    let heard: BTreeSet<EventId> = found.before.iter().filter_map(socket).collect();
+    for request in heard {
+        let opened = parse_line(&whole_line(folder, request)?);
+        if matches!(opened, Ok(Line { event: Event::Request { address, .. }, .. }) if is_hot_reload(&address)) {
+            let _ = found.development_sockets.insert(request);
+        }
+    }
+    Ok(found)
 }
 
 /// Other recordings that have this mark too: the wanted one may not be the newest.
@@ -252,6 +265,7 @@ fn find_mark(text: &str, whole: bool, mark: MarkNumber, time: Before) -> Option<
         adds_to: None,
         added: Vec::new(),
         before: Vec::new(),
+        development_sockets: BTreeSet::new(),
         unreadable: 0,
     };
 

@@ -370,6 +370,13 @@ impl<'a> Session<'a> {
                     let _ = self.add(at, source, &Recorded::Input(input))?;
                 }
             }
+            FromPage::TextFlickered { at, mut element, text, seen, lasted } if place == Place::Recorded => {
+                // The page can show a typed password in a text.
+                element.name = self.privacy.words_of_page(element.name);
+                let text = self.privacy.words_of_page(text);
+                let seen = seen.into_iter().map(|text| self.privacy.words_of_page(text)).collect();
+                let _ = self.add(at, source, &Recorded::TextFlickered { element, text, seen, lasted })?;
+            }
             FromPage::MarkAsked { at, secrets } => self.on_mark(at, secrets, source, script)?,
             FromPage::Described { text, adds_to } => self.on_described(text, adds_to, &script)?,
             FromPage::Cancelled {} if self.marks.is_popup_in(&script) => {
@@ -377,7 +384,8 @@ impl<'a> Session<'a> {
                 self.on_popup_closed()?;
             }
             FromPage::Closed {} if self.marks.is_popup_in(&script) => self.on_popup_closed()?,
-            FromPage::Inputs { .. } | FromPage::Cancelled {} | FromPage::Closed {} => {}
+            FromPage::Inputs { .. } | FromPage::TextFlickered { .. } | FromPage::Cancelled {} | FromPage::Closed {} => {
+            }
             FromPage::SecretTyped { field, by, text } => self.privacy.on_typed((script, field, by), text),
             FromPage::SecretUnseen {} => self.privacy.on_unseen(),
         }

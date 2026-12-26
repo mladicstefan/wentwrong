@@ -71,7 +71,11 @@ export type Pointer = "mouse" | "pen" | "touch";
 
 export type Key = { "is": "named", name: string, code: string, } | { "is": "text", text: string, code: string, } | { "is": "character", } | { "is": "secret", };
 
-export type Input = { "input": "pointer-move", x: number, y: number, } | { "input": "pointer-down", x: number, y: number, button: number, pointer: Pointer, element: Element, } | { "input": "pointer-up", x: number, y: number, button: number, pointer: Pointer, element: Element, } | { "input": "pointer-cancel", pointer: Pointer, } | { "input": "wheel", x: number, y: number, right: number, down: number, held: Held, } | { "input": "scroll", left: number, top: number, element: Element, } | { "input": "key-down", key: Key, held: Held, element: Element, } | { "input": "key-up", key: Key, element: Element, } | { "input": "paste", text: Words, element: Element, } | { "input": "size", width: number, height: number, scale: number, };
+export type Input = { "input": "pointer-move", x: number, y: number, } | { "input": "pointer-down", x: number, y: number, button: number, pointer: Pointer, element: Element, } | { "input": "pointer-up", x: number, y: number, button: number, pointer: Pointer, element: Element, } | { "input": "pointer-cancel", pointer: Pointer, } | { "input": "wheel", x: number, y: number, right: number, down: number, held: Held, } | { "input": "scroll", left: number, top: number, element: Element, } | { "input": "key-down", key: Key, held: Held, 
+/**
+ * The key is being held down. Older recordings don't say it.
+ */
+repeat: boolean, element: Element, } | { "input": "key-up", key: Key, element: Element, } | { "input": "paste", text: Words, element: Element, } | { "input": "size", width: number, height: number, scale: number, };
 
 export type TimedInput = { at: Millis, input: Input, };
 
@@ -79,4 +83,4 @@ export type FromPage = { "kind": "inputs", inputs: Array<TimedInput>, } | { "kin
 /**
  * An earlier event of this recording. `None` makes a new one.
  */
-adds_to: MarkNumber | null, } | { "kind": "cancelled", } | { "kind": "secret-typed", field: FieldNumber, by: TypedBy, text: TypedText, } | { "kind": "secret-unseen", } | { "kind": "closed", };
+adds_to: MarkNumber | null, } | { "kind": "cancelled", } | { "kind": "text-flickered", at: Millis, element: Element, text: Words, seen: Array<Words>, lasted: Millis, } | { "kind": "secret-typed", field: FieldNumber, by: TypedBy, text: TypedText, } | { "kind": "secret-unseen", } | { "kind": "closed", };

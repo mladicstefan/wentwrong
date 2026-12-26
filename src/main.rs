@@ -6,6 +6,7 @@ mod chromium;
 mod credentials;
 mod log;
 mod marks;
+mod noise;
 mod page;
 mod page_messages;
 mod pipe;

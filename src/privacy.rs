@@ -136,6 +136,14 @@ impl Privacy {
         }
     }
 
+    /// The same for words that the page script has already looked at.
+    pub(crate) fn words_of_page(&self, words: Words) -> Words {
+        match words {
+            Words::Recorded { text } => self.words(text),
+            Words::LeftOut {} => Words::LeftOut {},
+        }
+    }
+
     /// Words of the page itself.
     pub(crate) fn words(&self, text: String) -> Words {
         match self.data {
