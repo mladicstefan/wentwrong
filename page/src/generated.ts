@@ -20,6 +20,10 @@ export type MarkNumber = number;
 
 export type SavedEvent = { mark: MarkNumber, 
 /**
+ * When F9 was pressed.
+ */
+at: Millis, 
+/**
  * Its beginning is enough to recognise it.
  */
 text: string, };

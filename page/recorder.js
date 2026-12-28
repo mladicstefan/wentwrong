@@ -102,9 +102,9 @@ var recorder = (() => {
     throw new TypeError("the message is unknown");
   };
   var readEvent = (event) => {
-    const { mark, text } = fieldsOf(event);
-    if (typeof mark === "number" && typeof text === "string") {
-      return { mark, text };
+    const { mark, at, text } = fieldsOf(event);
+    if (typeof mark === "number" && typeof at === "number" && typeof text === "string") {
+      return { mark, at, text };
     }
     throw new TypeError("the event is wrong");
   };
@@ -215,9 +215,10 @@ var recorder = (() => {
     const hint = make("p", { id: "hint", className: "included", textContent: included(opened) });
     const target = make("select", { id: "event" }, [
       make("option", { textContent: `New event ${opened.mark}` }),
-      ...opened.events.map(
-        ({ mark, text: said }) => make("option", { textContent: `Add to event ${mark}: ${said}` })
-      )
+      ...opened.events.map(({ mark, at, text: said }) => {
+        const time = new Date(at).toLocaleTimeString([], { timeStyle: "short" });
+        return make("option", { textContent: `Add to event ${mark} (${time}): ${said}` });
+      })
     ]);
     const belongs = make("div", { hidden: opened.events.length === 0 }, [
       make("label", { htmlFor: "event", className: "belongs", textContent: "Save as" }),

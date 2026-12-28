@@ -42,6 +42,8 @@ pub(crate) struct Marks {
 #[derive(Debug)]
 struct Mark {
     number: MarkNumber,
+    /// When F9 was pressed.
+    at: Millis,
     source: Source,
     place: Place,
     /// Where the popup is.
@@ -140,6 +142,7 @@ impl Session<'_> {
         let after = |wait| start.checked_add(wait).unwrap_or(start);
         self.marks.open = Some(Mark {
             number,
+            at,
             source,
             place,
             top: top.clone(),
@@ -297,7 +300,7 @@ impl Session<'_> {
         mark.popup = Popup::Sent;
         mark.adds_to = adds_to;
         let (number, source, top) = (mark.number, mark.source, mark.top.clone());
-        let event = SavedEvent { mark: number, text: shortened(&text.0, LISTED) };
+        let event = SavedEvent { mark: number, at: mark.at, text: shortened(&text.0, LISTED) };
         // On disk before anything else, so the words are safe even if the rest fails.
         let written = self.add(now(), source, &Recorded::Described { mark: number, text, adds_to });
         if let Err(error) = written.and_then(|_| self.recording.settle()) {

@@ -48,15 +48,16 @@ export const readMessage = (text: string): ToPage => {
 };
 
 const readEvent = (event: unknown): SavedEvent => {
-  const { mark, text } = fieldsOf(event);
-  if (typeof mark === "number" && typeof text === "string") {
-    return { mark, text };
+  const { mark, at, text } = fieldsOf(event);
+  if (typeof mark === "number" && typeof at === "number" && typeof text === "string") {
+    return { mark, at, text };
   }
   throw new TypeError("the event is wrong");
 };
 
 type Fields = Partial<
   Record<
+    | "at"
     | "because"
     | "events"
     | "folder"

@@ -76,6 +76,8 @@ pub(crate) enum ToPage {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(crate) struct SavedEvent {
     pub(crate) mark: MarkNumber,
+    /// When F9 was pressed.
+    pub(crate) at: Millis,
     /// Its beginning is enough to recognise it.
     pub(crate) text: String,
 }

@@ -296,8 +296,17 @@ void test(
     await mark(recorder, "First");
     const first = await filesOf("event-1");
     assert.equal(Object.keys(first).length, 4);
+    const recorded = (await recorder.lines()).join("\n");
+    const [, at = ""] = /"at":([\d.]+)[^\n]*"kind":"mark"/u.exec(recorded) ?? [];
+    assert.notEqual(at, "");
     await page.keyboard.press("F9");
-    await untilShown(screen, "What went wrong?");
+    const asked = await untilShown(screen, "What went wrong?");
+    const time = `new Date(${at}).toLocaleTimeString([], { timeStyle: "short" })`;
+    const event = `event 1 (${String(await page.evaluate(time))}): First`;
+    assert.ok(
+      asked.some((line) => line.includes(event)),
+      `${event} is not in ${asked.join("\n")}`,
+    );
     await page.keyboard.type("Second");
     await page.keyboard.press("Tab");
     await page.keyboard.press("ArrowDown");

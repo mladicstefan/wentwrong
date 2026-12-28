@@ -131,9 +131,10 @@ export const openPopup = (opened: Opened, closed: () => void): Popup => {
   // The newest event stands right below the new one, so one key reaches it.
   const target = make("select", { id: "event" }, [
     make("option", { textContent: `New event ${opened.mark}` }),
-    ...opened.events.map(({ mark, text: said }) =>
-      make("option", { textContent: `Add to event ${mark}: ${said}` }),
-    ),
+    ...opened.events.map(({ mark, at, text: said }) => {
+      const time = new Date(at).toLocaleTimeString([], { timeStyle: "short" });
+      return make("option", { textContent: `Add to event ${mark} (${time}): ${said}` });
+    }),
   ]);
   const belongs = make("div", { hidden: opened.events.length === 0 }, [
     make("label", { htmlFor: "event", className: "belongs", textContent: "Save as" }),
